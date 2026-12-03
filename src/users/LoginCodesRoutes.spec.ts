@@ -77,8 +77,15 @@ function closeCurrentDb(): void {
 
 async function createApp(
   overrides: Partial<LoginCodesRoutesOptions> = {},
+  opts: {
+    logger?: unknown;
+    onSend?: (req: unknown, res: unknown) => Promise<void>;
+  } = {},
 ): Promise<FastifyInstance> {
-  const instance = Fastify();
+  const instance = Fastify(opts.logger ? { logger: opts.logger as never } : {});
+  if (opts.onSend) {
+    instance.addHook("onSend", opts.onSend as never);
+  }
   instance.register(LoginCodesRoutes, {
     prefix: PREFIX,
     store: createLoginCodesStoreCommonUtils(),
@@ -647,6 +654,147 @@ describe("LoginCodesRoutes", () => {
         "failed",
       );
     });
+  });
+});
+
+describe("LoginCodesRoutes over a real socket", () => {
+  let logLines: string[];
+  let baseUrl: string;
+
+  // An async onSend reproduces the app's AuthRenewSession hook: the reply is
+  // not ended when the handler resolves, which is the condition that used to
+  // trigger a second send (ERR_HTTP_HEADERS_SENT).
+  const asyncOnSend = async (): Promise<void> => {
+    await new Promise((resolve) => setImmediate(resolve));
+  };
+
+  function startApp(
+    overrides: Partial<LoginCodesRoutesOptions> = {},
+  ): Promise<FastifyInstance> {
+    const stream = {
+      write: (line: string): boolean => {
+        logLines.push(line);
+        return true;
+      },
+    };
+    return createApp(overrides, {
+      logger: { level: "warn", stream },
+      onSend: asyncOnSend,
+    });
+  }
+
+  async function listen(instance: FastifyInstance): Promise<void> {
+    baseUrl = await instance.listen({ port: 0, host: "127.0.0.1" });
+  }
+
+  async function post(pathname: string, payload: unknown): Promise<Response> {
+    return fetch(`${baseUrl}${PREFIX}${pathname}`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+  }
+
+  function expectNoDoubleSend(): void {
+    expect(logLines.join("\n")).not.toMatch(
+      /already sent|ERR_HTTP_HEADERS_SENT/,
+    );
+  }
+
+  beforeEach(async () => {
+    currentNow = BASE_MS;
+    approverExists = true;
+    events = [];
+    logLines = [];
+    await initDb();
+  });
+
+  afterEach(async () => {
+    await app?.close();
+    app = undefined;
+    closeCurrentDb();
+  });
+
+  it("sends the 401 exactly once for preview and approve", async () => {
+    approverExists = false;
+    app = await startApp();
+    await listen(app);
+
+    const previewResponse = await post("/preview", { code: "BCDFGHJK" });
+    expect(previewResponse.status).toBe(401);
+    expect(await previewResponse.json()).toMatchObject({
+      code: "UNAUTHENTICATED",
+      error: "Authentication Required",
+    });
+
+    const approveResponse = await post("/approve", { code: "BCDFGHJK" });
+    expect(approveResponse.status).toBe(401);
+    expect(await approveResponse.json()).toMatchObject({
+      code: "UNAUTHENTICATED",
+    });
+
+    expectNoDoubleSend();
+  });
+
+  it("sends the 403 exactly once for preview and approve", async () => {
+    app = await startApp({
+      getApprovingUser: async () => ({
+        ...APPROVER,
+        isApiToken: true,
+      }),
+    });
+    await listen(app);
+
+    const previewResponse = await post("/preview", { code: "BCDFGHJK" });
+    expect(previewResponse.status).toBe(403);
+    expect(await previewResponse.json()).toMatchObject({ code: "FORBIDDEN" });
+
+    const approveResponse = await post("/approve", { code: "BCDFGHJK" });
+    expect(approveResponse.status).toBe(403);
+    expect(await approveResponse.json()).toMatchObject({ code: "FORBIDDEN" });
+
+    expectNoDoubleSend();
+  });
+
+  it("sends the 503 exactly once for create, poll and cancel", async () => {
+    app = await startApp({ enabled: false });
+    await listen(app);
+
+    for (const pathname of ["/", "/poll", "/cancel"]) {
+      const response = await post(pathname, { requestToken: "token" });
+      expect(response.status).toBe(503);
+      expect(await response.json()).toMatchObject({
+        code: "LOGIN_CODE_UNAVAILABLE",
+      });
+    }
+
+    expectNoDoubleSend();
+  });
+
+  it("still returns the successful flows once", async () => {
+    app = await startApp();
+    await listen(app);
+
+    const created = await post("/", {});
+    expect(created.status).toBe(201);
+    const createdBody = (await created.json()) as Json;
+
+    const previewResponse = await post("/preview", { code: createdBody.code });
+    expect(previewResponse.status).toBe(200);
+    expect(((await previewResponse.json()) as Json).userName).toBe(
+      APPROVER.name,
+    );
+
+    const approveResponse = await post("/approve", { code: createdBody.code });
+    expect(approveResponse.status).toBe(200);
+
+    const pollResponse = await post("/poll", {
+      requestToken: createdBody.requestToken,
+    });
+    expect(pollResponse.status).toBe(200);
+    expect(((await pollResponse.json()) as Json).status).toBe("approved");
+
+    expectNoDoubleSend();
   });
 });
 

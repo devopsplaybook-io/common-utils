@@ -148,6 +148,36 @@ function setNoStoreHeaders(res: any): void {
     .header("vary", "Authorization");
 }
 
+/**
+ * A guard rejection, sent exactly once by the route handler. The helpers
+ * return it instead of writing the reply themselves: sending from inside a
+ * helper lets the async handler resolve and Fastify send the reply a second
+ * time (`ERR_HTTP_HEADERS_SENT`).
+ */
+interface LoginCodesFailure {
+  ok: false;
+  status: number;
+  body: { error: string; code: string; serverTime: string };
+}
+
+function failure(
+  status: number,
+  code: string,
+  message: string,
+  nowMs: number,
+): LoginCodesFailure {
+  return {
+    ok: false,
+    status,
+    body: { error: message, code, serverTime: LoginCodeIso(nowMs) },
+  };
+}
+
+function sendFailure(res: any, result: LoginCodesFailure): any {
+  setNoStoreHeaders(res);
+  return res.status(result.status).send(result.body);
+}
+
 /** Map a login-code event to a structured audit record (no secrets). */
 function defaultOnEvent(event: LoginCodesEvent): void {
   AuthAuditEmit({
@@ -301,50 +331,32 @@ export async function LoginCodesRoutes(
     }
   }
 
-  function fail(
-    res: any,
-    status: number,
-    code: string,
-    message: string,
-    nowMs: number,
-  ): any {
-    setNoStoreHeaders(res);
-    return res
-      .status(status)
-      .send({ error: message, code, serverTime: LoginCodeIso(nowMs) });
-  }
-
   /**
    * Gate the mutating endpoints on the feature being enabled, the HMAC key
-   * being available and the table existing. Returns the key, or `null` after
-   * sending the `503`.
+   * being available and the table existing. Returns the key, or the failure
+   * the handler must send (503).
    */
   async function requireAvailable(
     req: FastifyRequest,
-    res: any,
     nowMs: number,
     context: Span | undefined,
-  ): Promise<string | null> {
+  ): Promise<{ ok: true; value: string } | LoginCodesFailure> {
     if (!settings.enabled) {
-      fail(
-        res,
+      return failure(
         503,
         LOGIN_CODE_ERROR_UNAVAILABLE,
         "Login Code Unavailable",
         nowMs,
       );
-      return null;
     }
     const key = await resolveHashKey();
     if (key === "") {
-      fail(
-        res,
+      return failure(
         503,
         LOGIN_CODE_ERROR_UNAVAILABLE,
         "Login Code Unavailable",
         nowMs,
       );
-      return null;
     }
     let available = false;
     try {
@@ -353,46 +365,42 @@ export async function LoginCodesRoutes(
       available = false;
     }
     if (!available) {
-      fail(
-        res,
+      return failure(
         503,
         LOGIN_CODE_ERROR_UNAVAILABLE,
         "Login Code Unavailable",
         nowMs,
       );
-      return null;
     }
-    return key;
+    return { ok: true, value: key };
   }
 
-  /** Resolve the interactive approver; sends 401/403 and returns `null`. */
+  /**
+   * Resolve the interactive approver; returns the failure (401/403) the
+   * handler must send.
+   */
   async function requireApprover(
     req: FastifyRequest,
-    res: any,
     nowMs: number,
-  ): Promise<LoginCodesApprovingUser | null> {
+  ): Promise<{ ok: true; value: LoginCodesApprovingUser } | LoginCodesFailure> {
     const approver = await getApprovingUser(req);
     if (!approver) {
-      fail(
-        res,
+      return failure(
         401,
         LOGIN_CODE_ERROR_UNAUTHENTICATED,
         "Authentication Required",
         nowMs,
       );
-      return null;
     }
     if (approver.isApiToken) {
-      fail(
-        res,
+      return failure(
         403,
         LOGIN_CODE_ERROR_FORBIDDEN,
         "Session Token Required",
         nowMs,
       );
-      return null;
     }
-    return approver;
+    return { ok: true, value: approver };
   }
 
   // ==================== CAPABILITIES ====================
@@ -441,10 +449,11 @@ export async function LoginCodesRoutes(
     async (req, res) => {
       const nowMs = now();
       const context = OTelRequestSpan(req);
-      const key = await requireAvailable(req, res, nowMs, context);
-      if (key === null) {
-        return;
+      const availability = await requireAvailable(req, nowMs, context);
+      if (!availability.ok) {
+        return sendFailure(res, availability);
       }
+      const key = availability.value;
       // Lazy, bounded cleanup: no scheduler, works with any replica count.
       try {
         await store.cleanup(
@@ -496,21 +505,25 @@ export async function LoginCodesRoutes(
           });
         }
         if (created.reason === "pending_cap") {
-          return fail(
+          return sendFailure(
             res,
-            429,
-            LOGIN_CODE_ERROR_RATE_LIMITED,
-            "Too Many Requests",
-            nowMs,
+            failure(
+              429,
+              LOGIN_CODE_ERROR_RATE_LIMITED,
+              "Too Many Requests",
+              nowMs,
+            ),
           );
         }
       }
-      return fail(
+      return sendFailure(
         res,
-        503,
-        LOGIN_CODE_ERROR_UNAVAILABLE,
-        "Login Code Unavailable",
-        nowMs,
+        failure(
+          503,
+          LOGIN_CODE_ERROR_UNAVAILABLE,
+          "Login Code Unavailable",
+          nowMs,
+        ),
       );
     },
   );
@@ -544,10 +557,11 @@ export async function LoginCodesRoutes(
     async (req, res) => {
       const nowMs = now();
       const context = OTelRequestSpan(req);
-      const key = await requireAvailable(req, res, nowMs, context);
-      if (key === null) {
-        return;
+      const availability = await requireAvailable(req, nowMs, context);
+      if (!availability.ok) {
+        return sendFailure(res, availability);
       }
+      const key = availability.value;
       const body = (req.body ?? {}) as {
         requestToken?: unknown;
         refreshCode?: unknown;
@@ -556,12 +570,14 @@ export async function LoginCodesRoutes(
         typeof body.requestToken !== "string" ||
         body.requestToken === ""
       ) {
-        return fail(
+        return sendFailure(
           res,
-          400,
-          LOGIN_CODE_ERROR_INVALID_CODE,
-          "Invalid Code",
-          nowMs,
+          failure(
+            400,
+            LOGIN_CODE_ERROR_INVALID_CODE,
+            "Invalid Code",
+            nowMs,
+          ),
         );
       }
       const requestTokenHash = LoginCodeHashRequestToken(body.requestToken);
@@ -570,23 +586,27 @@ export async function LoginCodesRoutes(
         context,
       );
       if (!record) {
-        return fail(
+        return sendFailure(
           res,
-          400,
-          LOGIN_CODE_ERROR_INVALID_CODE,
-          "Invalid Code",
-          nowMs,
+          failure(
+            400,
+            LOGIN_CODE_ERROR_INVALID_CODE,
+            "Invalid Code",
+            nowMs,
+          ),
         );
       }
       setNoStoreHeaders(res);
 
       if (record.status === "consumed") {
-        return fail(
+        return sendFailure(
           res,
-          409,
-          LOGIN_CODE_ERROR_ALREADY_USED,
-          "Already Used",
-          nowMs,
+          failure(
+            409,
+            LOGIN_CODE_ERROR_ALREADY_USED,
+            "Already Used",
+            nowMs,
+          ),
         );
       }
 
@@ -641,12 +661,14 @@ export async function LoginCodesRoutes(
           context,
         );
         if (!consumed) {
-          return fail(
+          return sendFailure(
             res,
-            409,
-            LOGIN_CODE_ERROR_ALREADY_USED,
-            "Already Used",
-            nowMs,
+            failure(
+              409,
+              LOGIN_CODE_ERROR_ALREADY_USED,
+              "Already Used",
+              nowMs,
+            ),
           );
         }
         const session = await issueSession(approver, req);
@@ -708,17 +730,19 @@ export async function LoginCodesRoutes(
 
   /**
    * Resolve a submitted code, enforce TTL/status, consume one attempt and
-   * return the record plus the hash that matched. Sends the error response and
-   * returns `null` on failure.
+   * return the record plus the hash that matched. Returns the failure the
+   * handler must send on rejection.
    */
   async function resolveForApproval(
     req: FastifyRequest,
-    res: any,
     code: unknown,
     key: string,
     nowMs: number,
     context: Span | undefined,
-  ): Promise<{ record: LoginCodeRecord; matchedCodeHash: string } | null> {
+  ): Promise<
+    | { ok: true; value: { record: LoginCodeRecord; matchedCodeHash: string } }
+    | LoginCodesFailure
+  > {
     const resolved = await LoginCodeResolveByCode(store, {
       code,
       hashKey: key,
@@ -726,38 +750,32 @@ export async function LoginCodesRoutes(
       context,
     });
     if (!resolved) {
-      fail(
-        res,
+      return failure(
         400,
         LOGIN_CODE_ERROR_INVALID_CODE,
         "Invalid Code",
         nowMs,
       );
-      return null;
     }
     const record = resolved.record;
     if (LoginCodeIsExpiredAt(record, nowMs)) {
       await store
         .markExpired({ id: record.id, updatedAt: LoginCodeIso(nowMs) }, context)
         .catch(() => false);
-      fail(
-        res,
+      return failure(
         400,
         LOGIN_CODE_ERROR_INVALID_CODE,
         "Invalid Code",
         nowMs,
       );
-      return null;
     }
     if (record.status !== "pending") {
-      fail(
-        res,
+      return failure(
         400,
         LOGIN_CODE_ERROR_INVALID_CODE,
         "Invalid Code",
         nowMs,
       );
-      return null;
     }
     const attempt = await LoginCodeConsumeAttempt(store, {
       record,
@@ -781,21 +799,22 @@ export async function LoginCodesRoutes(
           ip: req.ip,
         });
       }
-      fail(
-        res,
+      return failure(
         400,
         LOGIN_CODE_ERROR_INVALID_CODE,
         "Invalid Code",
         nowMs,
       );
-      return null;
     }
     return {
-      record: {
-        ...record,
-        attempts: record.attempts + 1,
+      ok: true,
+      value: {
+        record: {
+          ...record,
+          attempts: record.attempts + 1,
+        },
+        matchedCodeHash: resolved.matchedCodeHash,
       },
-      matchedCodeHash: resolved.matchedCodeHash,
     };
   }
 
@@ -817,27 +836,28 @@ export async function LoginCodesRoutes(
     async (req, res) => {
       const nowMs = now();
       const context = OTelRequestSpan(req);
-      const key = await requireAvailable(req, res, nowMs, context);
-      if (key === null) {
-        return;
+      const availability = await requireAvailable(req, nowMs, context);
+      if (!availability.ok) {
+        return sendFailure(res, availability);
       }
-      const approver = await requireApprover(req, res, nowMs);
-      if (!approver) {
-        return;
+      const key = availability.value;
+      const approval = await requireApprover(req, nowMs);
+      if (!approval.ok) {
+        return sendFailure(res, approval);
       }
+      const approver = approval.value;
       const body = (req.body ?? {}) as { code?: unknown };
-      const resolved = await resolveForApproval(
+      const lookup = await resolveForApproval(
         req,
-        res,
         body.code,
         key,
         nowMs,
         context,
       );
-      if (!resolved) {
-        return;
+      if (!lookup.ok) {
+        return sendFailure(res, lookup);
       }
-      const record = resolved.record;
+      const record = lookup.value.record;
       setNoStoreHeaders(res);
       return res.status(200).send({
         deviceLabel: LoginCodeDeviceLabel(record.requestUserAgent),
@@ -868,14 +888,16 @@ export async function LoginCodesRoutes(
     async (req, res) => {
       const nowMs = now();
       const context = OTelRequestSpan(req);
-      const key = await requireAvailable(req, res, nowMs, context);
-      if (key === null) {
-        return;
+      const availability = await requireAvailable(req, nowMs, context);
+      if (!availability.ok) {
+        return sendFailure(res, availability);
       }
-      const approver = await requireApprover(req, res, nowMs);
-      if (!approver) {
-        return;
+      const key = availability.value;
+      const approval = await requireApprover(req, nowMs);
+      if (!approval.ok) {
+        return sendFailure(res, approval);
       }
+      const approver = approval.value;
       const body = (req.body ?? {}) as {
         code?: unknown;
         password?: unknown;
@@ -884,44 +906,48 @@ export async function LoginCodesRoutes(
         settings.approveRequiresPassword &&
         (typeof body.password !== "string" || body.password === "")
       ) {
-        return fail(
+        return sendFailure(
           res,
-          400,
-          LOGIN_CODE_ERROR_PASSWORD_REQUIRED,
-          "Password Required",
-          nowMs,
+          failure(
+            400,
+            LOGIN_CODE_ERROR_PASSWORD_REQUIRED,
+            "Password Required",
+            nowMs,
+          ),
         );
       }
-      const record = await resolveForApproval(
+      const lookup = await resolveForApproval(
         req,
-        res,
         body.code,
         key,
         nowMs,
         context,
       );
-      if (!record) {
-        return;
+      if (!lookup.ok) {
+        return sendFailure(res, lookup);
       }
+      const record = lookup.value.record;
       if (settings.approveRequiresPassword) {
         const passwordOk = await verifyPassword(
           approver,
           body.password as string,
         );
         if (!passwordOk) {
-          return fail(
+          return sendFailure(
             res,
-            400,
-            LOGIN_CODE_ERROR_INVALID_CODE,
-            "Invalid Code",
-            nowMs,
+            failure(
+              400,
+              LOGIN_CODE_ERROR_INVALID_CODE,
+              "Invalid Code",
+              nowMs,
+            ),
           );
         }
       }
       const approved = await store.approve(
         {
-          id: record.record.id,
-          submittedCodeHash: record.matchedCodeHash,
+          id: record.id,
+          submittedCodeHash: lookup.value.matchedCodeHash,
           now: LoginCodeIso(nowMs),
           approvedByUserId: approver.id,
           approvedAt: LoginCodeIso(nowMs),
@@ -929,26 +955,28 @@ export async function LoginCodesRoutes(
         context,
       );
       if (!approved) {
-        return fail(
+        return sendFailure(
           res,
-          400,
-          LOGIN_CODE_ERROR_INVALID_CODE,
-          "Invalid Code",
-          nowMs,
+          failure(
+            400,
+            LOGIN_CODE_ERROR_INVALID_CODE,
+            "Invalid Code",
+            nowMs,
+          ),
         );
       }
       emit({
         type: "login_code_approved",
-        requestId: record.record.id,
+        requestId: record.id,
         userId: approver.id,
         userName: approver.name,
-        deviceLabel: LoginCodeDeviceLabel(record.record.requestUserAgent),
+        deviceLabel: LoginCodeDeviceLabel(record.requestUserAgent),
         ip: req.ip,
       });
       setNoStoreHeaders(res);
       return res.status(200).send({
         approved: true,
-        expiresAt: record.record.expiresAt,
+        expiresAt: record.expiresAt,
         serverTime: LoginCodeIso(nowMs),
       });
     },
@@ -972,21 +1000,23 @@ export async function LoginCodesRoutes(
     async (req, res) => {
       const nowMs = now();
       const context = OTelRequestSpan(req);
-      const unusedKey = await requireAvailable(req, res, nowMs, context);
-      if (unusedKey === null) {
-        return;
+      const availability = await requireAvailable(req, nowMs, context);
+      if (!availability.ok) {
+        return sendFailure(res, availability);
       }
       const body = (req.body ?? {}) as { requestToken?: unknown };
       if (
         typeof body.requestToken !== "string" ||
         body.requestToken === ""
       ) {
-        return fail(
+        return sendFailure(
           res,
-          400,
-          LOGIN_CODE_ERROR_INVALID_CODE,
-          "Invalid Code",
-          nowMs,
+          failure(
+            400,
+            LOGIN_CODE_ERROR_INVALID_CODE,
+            "Invalid Code",
+            nowMs,
+          ),
         );
       }
       const requestTokenHash = LoginCodeHashRequestToken(body.requestToken);
@@ -995,12 +1025,14 @@ export async function LoginCodesRoutes(
         context,
       );
       if (!record) {
-        return fail(
+        return sendFailure(
           res,
-          400,
-          LOGIN_CODE_ERROR_INVALID_CODE,
-          "Invalid Code",
-          nowMs,
+          failure(
+            400,
+            LOGIN_CODE_ERROR_INVALID_CODE,
+            "Invalid Code",
+            nowMs,
+          ),
         );
       }
       if (record.status === "cancelled") {
@@ -1011,21 +1043,25 @@ export async function LoginCodesRoutes(
         });
       }
       if (record.status === "approved" || record.status === "consumed") {
-        return fail(
+        return sendFailure(
           res,
-          409,
-          LOGIN_CODE_ERROR_ALREADY_USED,
-          "Already Used",
-          nowMs,
+          failure(
+            409,
+            LOGIN_CODE_ERROR_ALREADY_USED,
+            "Already Used",
+            nowMs,
+          ),
         );
       }
       if (record.status !== "pending") {
-        return fail(
+        return sendFailure(
           res,
-          400,
-          LOGIN_CODE_ERROR_INVALID_CODE,
-          "Invalid Code",
-          nowMs,
+          failure(
+            400,
+            LOGIN_CODE_ERROR_INVALID_CODE,
+            "Invalid Code",
+            nowMs,
+          ),
         );
       }
       const cancelled = await store.cancel(
@@ -1048,20 +1084,24 @@ export async function LoginCodesRoutes(
           refreshed?.status === "approved" ||
           refreshed?.status === "consumed"
         ) {
-          return fail(
+          return sendFailure(
             res,
-            409,
-            LOGIN_CODE_ERROR_ALREADY_USED,
-            "Already Used",
-            nowMs,
+            failure(
+              409,
+              LOGIN_CODE_ERROR_ALREADY_USED,
+              "Already Used",
+              nowMs,
+            ),
           );
         }
-        return fail(
+        return sendFailure(
           res,
-          400,
-          LOGIN_CODE_ERROR_INVALID_CODE,
-          "Invalid Code",
-          nowMs,
+          failure(
+            400,
+            LOGIN_CODE_ERROR_INVALID_CODE,
+            "Invalid Code",
+            nowMs,
+          ),
         );
       }
       emit({
