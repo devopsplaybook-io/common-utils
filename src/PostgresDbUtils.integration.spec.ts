@@ -331,6 +331,12 @@ describeWithDocker("PostgresDbUtils integration (real PostgreSQL)", () => {
       sqlDir,
     );
 
+    const indexes = await PostgresDbUtilsQuerySQL(
+      undefined,
+      "SELECT indexname FROM pg_indexes WHERE schemaname = current_schema() AND tablename = 'users_login_codes' AND indexname = 'users_login_codes_previous_code_hash'",
+    );
+    expect(indexes).toHaveLength(1);
+
     // Conditional inserts serialise through the advisory lock even when eight
     // replicas race: exactly the pending cap succeeds.
     const store = createLoginCodesStoreCommonUtils();

@@ -186,6 +186,20 @@ CREATE TABLE IF NOT EXISTS "users_login_codes" (
 );
 CREATE UNIQUE INDEX IF NOT EXISTS "users_login_codes_code_hash" ON "users_login_codes" ("codeHash");
 CREATE INDEX IF NOT EXISTS "users_login_codes_status_expires" ON "users_login_codes" ("status", "expiresAt");
+CREATE INDEX IF NOT EXISTS "users_login_codes_previous_code_hash" ON "users_login_codes" ("previousCodeHash") WHERE "previousCodeHash" IS NOT NULL;
+```
+
+The partial index on `"previousCodeHash"` covers the rotation-grace lookup
+(`codeHash = ? OR previousCodeHash = ?` on poll and the redemption update), so
+neither branch of the `OR` falls back to a table scan.
+
+**Migration for existing deployments**: tables created before this index existed
+only need the index statement as the next `init-NNNN.sql`. It is additive and
+idempotent (`CREATE INDEX IF NOT EXISTS`), safe to re-run, and needs no data
+backfill:
+
+```sql
+CREATE INDEX IF NOT EXISTS "users_login_codes_previous_code_hash" ON "users_login_codes" ("previousCodeHash") WHERE "previousCodeHash" IS NOT NULL;
 ```
 
 All timestamps are ISO-8601 UTC `TEXT`, so lexicographic order is chronological.

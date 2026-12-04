@@ -53,7 +53,8 @@ export const LOGIN_CODES_DDL_SQLITE = `CREATE TABLE IF NOT EXISTS "users_login_c
   "requestUserAgent" TEXT
 );
 CREATE UNIQUE INDEX IF NOT EXISTS "users_login_codes_code_hash" ON "users_login_codes" ("codeHash");
-CREATE INDEX IF NOT EXISTS "users_login_codes_status_expires" ON "users_login_codes" ("status", "expiresAt");`;
+CREATE INDEX IF NOT EXISTS "users_login_codes_status_expires" ON "users_login_codes" ("status", "expiresAt");
+CREATE INDEX IF NOT EXISTS "users_login_codes_previous_code_hash" ON "users_login_codes" ("previousCodeHash") WHERE "previousCodeHash" IS NOT NULL;`;
 
 /** Postgres DDL (textually identical to the SQLite DDL). */
 export const LOGIN_CODES_DDL_POSTGRES = LOGIN_CODES_DDL_SQLITE;
