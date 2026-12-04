@@ -357,11 +357,15 @@ export function AuthSessionExpired(session: UserSession): boolean {
 }
 
 /**
- * Decode credentials from request, caching the resolution on the request
- * (`req._jwtResolved` / `req._jwtPayload`) so multiple auth helpers called
- * per request never resolve the credential twice. Rejections are cached too:
- * `_jwtPayload` stays `null`, so a revoked or invalid credential is not
- * re-verified by a later guard or route handler (see H1/L11).
+ * Decode credentials from request, caching the resolution on the request as a
+ * single in-flight promise (`req._jwtPromise`) so multiple auth helpers called
+ * per request never resolve the credential twice. The promise is stored
+ * synchronously before any await, so a concurrent helper always awaits the
+ * same resolution instead of observing a half-resolved credential (which
+ * would be a spurious 401). Rejections are cached too: the settled promise
+ * keeps yielding `null`, so a revoked or invalid credential is not re-verified
+ * by a later guard or route handler (see H1/L11). `req._jwtPayload` mirrors
+ * the settled result on success.
  *
  * A `Bearer` credential is first verified as a JWT (HS256 only); the
  * optional `iss`/`aud` claims are validated when present. When JWT
@@ -377,11 +381,13 @@ export function AuthSessionExpired(session: UserSession): boolean {
  * helper call within the same request.
  */
 async function jwtDecodeCached(req: any): Promise<any | null> {
-  if (req._jwtResolved) {
-    return req._jwtPayload ?? null;
+  if (!req._jwtPromise) {
+    req._jwtPromise = resolveJwtPayload(req);
   }
-  req._jwtResolved = true;
-  req._jwtPayload = null;
+  return req._jwtPromise;
+}
+
+async function resolveJwtPayload(req: any): Promise<any | null> {
   const token = extractBearerToken(req.headers?.authorization);
   if (!token) {
     return null;
@@ -408,7 +414,7 @@ async function jwtDecodeCached(req: any): Promise<any | null> {
       Number(user.tokenVersion ?? 0) !== Number(info.tokenVersion ?? 0)
     ) {
       // Defence in depth: never leave the stale user reachable on the request.
-      req._authLiveUser = null;
+      req._authLiveUserPromise = Promise.resolve(null);
       return null;
     }
   }
@@ -419,23 +425,22 @@ async function jwtDecodeCached(req: any): Promise<any | null> {
 
 /**
  * Resolve the user referenced by the verified credentials from the database,
- * caching the result (including a missing user) on the request so a guard and
- * route handlers share one query.
+ * caching the in-flight read as one promise per request
+ * (`req._authLiveUserPromise`) so a guard and route handlers share one query
+ * and concurrent callers never observe an unresolved user (spurious 401).
  */
-async function loadLiveUser(req: any, info: any): Promise<User | null> {
-  if (req._authLiveUserLoaded) {
-    return req._authLiveUser;
+function loadLiveUser(req: any, info: any): Promise<User | null> {
+  if (!req._authLiveUserPromise) {
+    if (!info?.userId) {
+      req._authLiveUserPromise = Promise.resolve(null);
+    } else {
+      const span = tracer.startSpan("AuthGetLiveUser");
+      req._authLiveUserPromise = Promise.resolve(
+        UsersDataGet(span, info.userId),
+      ).finally(() => span.end());
+    }
   }
-  req._authLiveUserLoaded = true;
-  const span = tracer.startSpan("AuthGetLiveUser");
-  try {
-    req._authLiveUser = info?.userId
-      ? await UsersDataGet(span, info.userId)
-      : null;
-  } finally {
-    span.end();
-  }
-  return req._authLiveUser;
+  return req._authLiveUserPromise;
 }
 
 /**
@@ -527,8 +532,7 @@ async function resolveApiToken(req: any, token: string): Promise<any | null> {
       return null;
     }
     // Share the freshly loaded user with AuthGetLiveUser / the guards.
-    req._authLiveUser = user;
-    req._authLiveUserLoaded = true;
+    req._authLiveUserPromise = Promise.resolve(user);
     if (shouldWriteLastUsed(apiToken.id)) {
       try {
         await UsersApiTokensDataSetLastUsed(

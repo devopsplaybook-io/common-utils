@@ -4,6 +4,27 @@ All notable changes to `@devopsplaybook.io/common-utils` are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
 and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.16.0] - 2026-12-04
+
+### Fixed
+
+- **Auth request resolution race**: `jwtDecodeCached` caches the in-flight
+  resolution promise (`req._jwtPromise`) and the live-user read caches
+  `req._authLiveUserPromise`, so concurrent auth helpers share one
+  resolution/lookup and can no longer observe a half-resolved credential
+  (spurious 401). Rejections remain cached for the rest of the request.
+- **Username case consistency**: the login lookup and the create pre-check
+  compare `LOWER("name")`, matching the documented `LOWER("name")` unique
+  index and the lowercased rate-limit key. `Admin` can log in as `admin`, and
+  a case-only duplicate registration is rejected with 400
+  `Username Already Exists`; the registered case is preserved in responses
+  and JWTs.
+
+### Documentation
+
+- README/AGENTS.md document the single username case rule and the
+  promise-based per-request auth resolution.
+
 ## [2.15.0] - 2026-12-04
 
 ### Changed

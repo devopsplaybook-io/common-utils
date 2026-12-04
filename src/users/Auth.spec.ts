@@ -414,6 +414,30 @@ describe("API token authentication", () => {
     expect(mockedUsersDataGet).toHaveBeenCalledTimes(1);
   });
 
+  it("should share one in-flight resolution between concurrent helpers", async () => {
+    let release: () => void = () => undefined;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    mockedGetByHash.mockImplementation(async () => {
+      await gate;
+      return makeToken({ id: "token-concurrent" });
+    });
+    mockedUsersDataGet.mockResolvedValue(makeUser({ id: "user-1" }));
+
+    const req = mockReq("Bearer concurrent-api-token");
+    const first = AuthGetUserSession(req);
+    const second = AuthGetUserSession(req);
+    release();
+    const [firstSession, secondSession] = await Promise.all([first, second]);
+
+    expect(firstSession.isAuthenticated).toBe(true);
+    expect(firstSession.userId).toBe("user-1");
+    expect(secondSession.isAuthenticated).toBe(true);
+    expect(secondSession.userId).toBe("user-1");
+    expect(mockedGetByHash).toHaveBeenCalledTimes(1);
+  });
+
   it("should write lastUsedAt at most once per hour per token", async () => {
     mockedGetByHash
       .mockResolvedValueOnce(makeToken({ id: "token-last-used" }))
@@ -524,6 +548,29 @@ describe("Live authorization", () => {
     await AuthMustBeAuthenticated(req, mockRes());
     await AuthHasScope(req, mockRes(), "traces");
 
+    expect(mockedUsersDataGet).toHaveBeenCalledTimes(1);
+  });
+
+  it("should share one in-flight live-user read between concurrent helpers", async () => {
+    let release: () => void = () => undefined;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const liveUser = makeUser({ id: "user-1", role: "admin" });
+    mockedUsersDataGet.mockImplementation(async () => {
+      await gate;
+      return liveUser;
+    });
+    const jwtToken = await AuthGenerateJWT(makeUser({ id: "user-1" }));
+    const req = mockReq(`Bearer ${jwtToken}`);
+
+    const first = AuthGetLiveUser(req);
+    const second = AuthGetLiveUser(req);
+    release();
+    const [firstUser, secondUser] = await Promise.all([first, second]);
+
+    expect(firstUser).toBe(liveUser);
+    expect(secondUser).toBe(liveUser);
     expect(mockedUsersDataGet).toHaveBeenCalledTimes(1);
   });
 
