@@ -200,6 +200,10 @@ jobs:
           # `beta-pr-<number>` is the immutable per-PR reference: it identifies
           # exactly the artifact validated by this pull request, and the merge
           # build promotes it as-is to the semantic version tags.
+          #
+          # `beta` is written only by the merge build: pushing it here would let
+          # a pull request whose tests later fail re-point the shared tag, and
+          # concurrent pull requests would overwrite each other.
           PR_TAG="${PR_NUMBER}"
           if [ -z "${PR_TAG}" ]; then
             PR_TAG="manual-${GITHUB_SHA::7}"
@@ -210,7 +214,7 @@ jobs:
           # the merge build can compare it with refs/pull/<N>/head.
           IMAGE_REVISION="${PR_HEAD_SHA:-${GITHUB_SHA}}"
 
-          echo "Building ${IMAGE}:beta-pr-${PR_TAG} and ${IMAGE}:beta"
+          echo "Building ${IMAGE}:beta-pr-${PR_TAG}"
           docker buildx build \
             --platform "${DOCKER_PLATFORMS}" \
             --cache-from "type=registry,ref=${CACHE_REF}" \
@@ -219,5 +223,4 @@ jobs:
             -f Dockerfile \
             --label "org.opencontainers.image.revision=${IMAGE_REVISION}" \
             -t "${IMAGE}:beta-pr-${PR_TAG}" \
-            -t "${IMAGE}:beta" \
             .
