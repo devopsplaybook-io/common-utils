@@ -13,19 +13,20 @@ const mockClientRelease = jest.fn();
 const mockClientQuery = jest.fn();
 const mockCreatedPools: any[] = [];
 
-jest.mock("pg", () => ({
-  Pool: jest.fn().mockImplementation(function (config: any) {
-    const mockPoolInstance = {
-      config,
-      query: jest.fn(),
-      connect: (...args: unknown[]) => mockConnect(...args),
-      on: jest.fn(),
-      end: jest.fn().mockResolvedValue(undefined),
-    };
-    mockCreatedPools.push(mockPoolInstance);
-    return mockPoolInstance;
-  }),
-}));
+jest.mock("pg", () => {
+  const { EventEmitter } = jest.requireActual("events");
+  return {
+    Pool: jest.fn().mockImplementation(function (config: any) {
+      const mockPoolInstance: any = new EventEmitter();
+      mockPoolInstance.config = config;
+      mockPoolInstance.query = jest.fn();
+      mockPoolInstance.connect = (...args: unknown[]) => mockConnect(...args);
+      mockPoolInstance.end = jest.fn().mockResolvedValue(undefined);
+      mockCreatedPools.push(mockPoolInstance);
+      return mockPoolInstance;
+    }),
+  };
+});
 
 import {
   POSTGRES_LOCK_KEYS,
@@ -148,6 +149,9 @@ beforeEach(() => {
   );
   mockReaddir.mockResolvedValue([]);
   mockConnect.mockResolvedValue(mockClient);
+  mockModuleLogger.info.mockClear();
+  mockModuleLogger.warn.mockClear();
+  mockModuleLogger.error.mockClear();
 });
 
 describe("PostgresDbUtilsInit migrations", () => {
@@ -648,6 +652,47 @@ describe("PostgresDbUtils functional API", () => {
       "db.system": "postgresql",
       "db.statement": "SELECT * FROM t",
     });
+  });
+});
+
+describe("Postgres pool error listeners", () => {
+  it("logs errors emitted by the functional pool instead of throwing", async () => {
+    setupFakeMetadataTable([99]);
+    await PostgresDbUtilsInit(undefined as never, makeConfig(), "/sql");
+    const poolInstance = functionalPool();
+    expect(poolInstance.listenerCount("error")).toBeGreaterThanOrEqual(1);
+    const error = new Error("idle client connection terminated");
+    expect(() => poolInstance.emit("error", error)).not.toThrow();
+    expect(mockModuleLogger.error).toHaveBeenCalledWith(
+      "PostgreSQL pool connection error",
+      error,
+    );
+  });
+
+  it("logs errors emitted by the schema pool instead of throwing", async () => {
+    const schemaDb = new PostgresSchemaDbUtils("myschema");
+    await schemaDb.initSchema(undefined as never, makeConfig(), "/sql");
+    const schemaPool = mockCreatedPools[0];
+    expect(schemaPool.listenerCount("error")).toBeGreaterThanOrEqual(1);
+    const error = new Error("server closed the connection unexpectedly");
+    expect(() => schemaPool.emit("error", error)).not.toThrow();
+    expect(mockModuleLogger.error).toHaveBeenCalledWith(
+      "Schema pool connection error",
+      error,
+    );
+  });
+
+  it("logs errors emitted by the runtime pool instead of throwing", async () => {
+    const schemaDb = new PostgresSchemaDbUtils("myschema");
+    await schemaDb.initRuntimePool(makeConfig());
+    const runtimePool = mockCreatedPools[0];
+    expect(runtimePool.listenerCount("error")).toBeGreaterThanOrEqual(1);
+    const error = new Error("connection reset by peer");
+    expect(() => runtimePool.emit("error", error)).not.toThrow();
+    expect(mockModuleLogger.error).toHaveBeenCalledWith(
+      "Runtime pool connection error",
+      error,
+    );
   });
 });
 

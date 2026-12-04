@@ -342,6 +342,9 @@ export class PostgresSchemaDbUtils {
       const schemaPool = new Pool(
         buildPoolConfig(config, this.schemaName, 5, false),
       );
+      schemaPool.on("error", (err: Error) => {
+        this.moduleLogger.error("Schema pool connection error", err);
+      });
       this.schemaPool = schemaPool;
       this.moduleLogger.info(
         `Schema pool initialized with search_path: ${this.schemaName}`,
@@ -427,9 +430,13 @@ export class PostgresSchemaDbUtils {
     const effectiveSearchPath = searchPath || this.schemaName;
     assertValidSearchPath(effectiveSearchPath);
     const previousPool = this.runtimePool;
-    this.runtimePool = new Pool(
+    const runtimePool = new Pool(
       buildPoolConfig(config, effectiveSearchPath, 20, true),
     );
+    runtimePool.on("error", (err: Error) => {
+      this.moduleLogger.error("Runtime pool connection error", err);
+    });
+    this.runtimePool = runtimePool;
     if (previousPool) {
       await previousPool.end().catch(() => {
         // Ignore errors on close
