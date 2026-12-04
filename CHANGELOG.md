@@ -4,6 +4,24 @@ All notable changes to `@devopsplaybook.io/common-utils` are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
 and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.17.0] - 2026-12-04
+
+### Added
+
+- **Login-code `previousCodeHash` index**: a partial index
+  `users_login_codes_previous_code_hash` on `("previousCodeHash")
+  WHERE "previousCodeHash" IS NOT NULL` covers the rotation-grace lookup in
+  `SELECT_BY_CODE_HASH` (`codeHash = ? OR previousCodeHash = ?`) and the
+  `APPROVE` statement, so neither branch of the `OR` falls back to a table
+  scan. Additive (`CREATE INDEX IF NOT EXISTS`), so re-running schema init is
+  safe; existing deployments apply the index statement alone, no data
+  backfill.
+
+### Documentation
+
+- README and `docs/login-with-code.md` include the new index and a migration
+  snippet for existing deployments.
+
 ## [2.16.0] - 2026-12-04
 
 ### Fixed

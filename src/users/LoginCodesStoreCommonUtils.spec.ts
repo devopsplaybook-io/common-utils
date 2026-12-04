@@ -2,7 +2,12 @@ import * as nodeFs from "fs";
 import * as os from "os";
 import * as path from "path";
 import { StandardLogger, StandardTracer } from "@devopsplaybook.io/otel-utils";
-import { DbUtilsGetDatabase, DbUtilsInit, DbUtilsSetOTel } from "../DbUtils";
+import {
+  DbUtilsGetDatabase,
+  DbUtilsInit,
+  DbUtilsQuerySQL,
+  DbUtilsSetOTel,
+} from "../DbUtils";
 import { registerLoginCodesStoreConformance } from "./LoginCodesTesting";
 import {
   LOGIN_CODES_DDL_POSTGRES,
@@ -84,6 +89,21 @@ describe("createLoginCodesStoreCommonUtils", () => {
     expect(LOGIN_CODES_DDL_SQLITE).toContain(
       'CREATE UNIQUE INDEX IF NOT EXISTS "users_login_codes_code_hash"',
     );
+    expect(LOGIN_CODES_DDL_SQLITE).toContain(
+      'CREATE INDEX IF NOT EXISTS "users_login_codes_previous_code_hash"',
+    );
+    expect(LOGIN_CODES_DDL_SQLITE).toContain(
+      'ON "users_login_codes" ("previousCodeHash") WHERE "previousCodeHash" IS NOT NULL',
+    );
+  });
+
+  it("creates the previousCodeHash partial index after schema init", async () => {
+    const rows = await DbUtilsQuerySQL(
+      undefined,
+      "SELECT name FROM sqlite_master WHERE type = 'index' AND name = ?",
+      ["users_login_codes_previous_code_hash"],
+    );
+    expect(rows).toHaveLength(1);
   });
 
   it("reports availability for the migrated table", async () => {

@@ -578,7 +578,7 @@ The limiter is registered lazily by `UsersRoutes` (`@fastify/rate-limit`, `hook:
 | ------------------- | ------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------- |
 | `users`             | `id`, `name`, `passwordEncrypted`, `role`, `scopes`                                          | Add a **case-insensitive unique index** on the name (`CREATE UNIQUE INDEX ... ON users (LOWER("name"))`): login and the create pre-check compare `LOWER("name")` as well, so that index is authoritative and duplicate names differing only by case (e.g. `"Admin"` / `"admin"`) are rejected with 400. With `JWT_REVOCATION_ENABLED` also add `"tokenVersion" INTEGER DEFAULT 0`. |
 | `users_api_tokens`  | `id`, `name`, `userId`, `tokenHash`, `dateCreated`                                           | Unique index on `tokenHash` and an index on `userId`. Optional additive migration for token expiry / last use: `"expiresAt" TEXT`, `"lastUsedAt" TEXT`. |
-| `users_login_codes` | `id`, `requestTokenHash`, `codeHash`, `previousCodeHash`, `codeExpiresAt`, `previousCodeExpiresAt`, `status`, `createdAt`, `updatedAt`, `expiresAt`, `approvedAt`, `approvedByUserId`, `consumedAt`, `attempts`, `requestUserAgent` | Only when the login-with-code feature is used. `requestTokenHash` is `UNIQUE`; a unique index on `codeHash` and an index on `(status, expiresAt)` are created by the same migration. No foreign key on `approvedByUserId` (deleting a user must neither cascade nor block; redemption fails closed). |
+| `users_login_codes` | `id`, `requestTokenHash`, `codeHash`, `previousCodeHash`, `codeExpiresAt`, `previousCodeExpiresAt`, `status`, `createdAt`, `updatedAt`, `expiresAt`, `approvedAt`, `approvedByUserId`, `consumedAt`, `attempts`, `requestUserAgent` | Only when the login-with-code feature is used. `requestTokenHash` is `UNIQUE`; a unique index on `codeHash`, an index on `(status, expiresAt)` and a partial index on `previousCodeHash` (`WHERE "previousCodeHash" IS NOT NULL`, for the rotation-grace lookup) are created by the same migration. No foreign key on `approvedByUserId` (deleting a user must neither cascade nor block; redemption fails closed). |
 | `metadata`          | created by `init-0000.sql`                                                                   | Stores the JWT key and the applied migration versions.                                                                             |
 
 SQL is written SQLite-first; the `DbUtils` facade converts placeholders for Postgres.
@@ -664,6 +664,13 @@ CREATE TABLE IF NOT EXISTS "users_login_codes" (
 );
 CREATE UNIQUE INDEX IF NOT EXISTS "users_login_codes_code_hash" ON "users_login_codes" ("codeHash");
 CREATE INDEX IF NOT EXISTS "users_login_codes_status_expires" ON "users_login_codes" ("status", "expiresAt");
+CREATE INDEX IF NOT EXISTS "users_login_codes_previous_code_hash" ON "users_login_codes" ("previousCodeHash") WHERE "previousCodeHash" IS NOT NULL;
+```
+
+**Existing deployments** created the table before the `previousCodeHash` index existed; apply only the index statement as the next `init-NNNN.sql` migration. It is additive and idempotent (`CREATE INDEX IF NOT EXISTS`), so re-running schema init is safe, and it needs no data backfill:
+
+```sql
+CREATE INDEX IF NOT EXISTS "users_login_codes_previous_code_hash" ON "users_login_codes" ("previousCodeHash") WHERE "previousCodeHash" IS NOT NULL;
 ```
 
 Custom-auth applications that implement the `LoginCodesStore` seam should run the conformance suite in their CI (each test builds its own store, so the backing table must be empty):
