@@ -4,6 +4,17 @@ All notable changes to `@devopsplaybook.io/common-utils` are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
 and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.14.0] - 2026-12-04
+
+### Fixed
+
+- **Postgres pool error listeners**: `PostgresSchemaDbUtils.initSchema` and
+  `initRuntimePool` now attach an `'error'` listener to their `pg.Pool`
+  instances (mirroring `PostgresDbUtilsInit`). A pooled client that fails
+  while idle (server restart, network blip, statement timeout, failover) is
+  logged through the module logger instead of raising an unhandled
+  EventEmitter `'error'` that terminated the host process.
+
 ## [2.13.0] - 2026-11-26
 
 ### Added
