@@ -820,7 +820,7 @@ This repository's own `pr-check.yml` runs a `workflow-lint` job (`actionlint` v1
 | **NPM Merge**   | `reusable-npm-merge.yml`   | `workflow_call` | Lint, test, build, and publish a release to npm on merge to main. Uploads coverage to Quality Dashboard. Only publishes if the version doesn't already exist. |
 | **NPM PR**      | `reusable-npm-pr.yml`      | `workflow_call` | Lint, test, and build on PR. Publishes a **beta** version tagged `beta` and comments the PR with install instructions.                                        |
 | **NPM Upgrade** | `reusable-npm-upgrade.yml` | `workflow_call` | Runs `npm-check-updates -u`, bumps the patch version of every package whose manifests changed (root and each changed `npm_services` sub-folder), and opens a PR. Skips only when another dependency-update PR is already open. |
-| **PR Verify**   | `reusable-pr-verify.yml`   | `workflow_call` | Matrix build/lint/test for multiple Node.js apps, plus a multi-platform Docker build pushed as `beta-pr-<PR number>` and `beta`, labelled with the PR head commit, with a shared registry layer cache. For monorepos with Docker images. |
+| **PR Verify**   | `reusable-pr-verify.yml`   | `workflow_call` | Matrix build/lint/test for multiple Node.js apps, plus a multi-platform Docker build pushed as `beta-pr-<PR number>`, labelled with the PR head commit, with a shared registry layer cache. The shared `beta` tag is written only by the merge build. For monorepos with Docker images. |
 | **Merge Build** | `reusable-merge-build.yml` | `workflow_call` | Promotes the image validated by the merged PR to the `latest`, `beta`, version, major and minor tags after verifying its revision label, and falls back to a build on mismatch. Runs no build, lint or test.                                      |
 | **Dependency Audit** | `reusable-npm-audit.yml` | `workflow_call` | Production dependency audit gate: fails on unallowlisted high/critical runtime advisories and reports dev-only advisories in the job summary. Called by PR Verify and Merge Build when `audit_enabled` is true. |
 
@@ -920,9 +920,11 @@ An invalid allowlist file or entry fails the job as a configuration error and ne
 
 Docker images are built **once**, on the pull request, and **promoted** on merge. The artifact you test is bit-for-bit the artifact you release.
 
+Pull requests publish only their immutable `beta-pr-<PR number>` image. The shared `beta` tag is written **solely by the merge build**, after the PR is validated and merged, so a pull request whose tests later fail can never re-point `beta`, and concurrent pull requests cannot overwrite each other in completion order.
+
 | Stage            | Workflow               | Registry tags written                                                                                       |
 | ---------------- | ---------------------- | ----------------------------------------------------------------------------------------------------------- |
-| Pull request     | `reusable-pr-verify`   | `beta-pr-<PR number>` (identifies this PR's artifact) and `beta` (moving pointer to the latest PR build), both labelled `org.opencontainers.image.revision=<PR head commit>` |
+| Pull request     | `reusable-pr-verify`   | `beta-pr-<PR number>` only (identifies this PR's artifact), labelled `org.opencontainers.image.revision=<PR head commit>`; `beta` is not written |
 | Merge to default | `reusable-merge-build` | `<version>`, `<major>`, `<minor>`, `beta` and `latest`, copied from `beta-pr-<PR number>`                            |
 
 On merge the workflow:
@@ -954,7 +956,7 @@ The image name and version come from the root `package.json`, so bump the minor 
 
 > **Keep PR branches up to date with the default branch before merging.** The promoted image is the one built from the PR head, so if the default branch moved in the meantime the released artifact will not contain those commits.
 
-Validated end to end on `planner-llm-agent` 0.2.0: the pull request pushed `beta-pr-2` and `beta`, the merge promoted that image in **40 seconds** with no build, and `beta-pr-2`, `beta`, `0.2.0`, `0.2`, `0` and `latest` all resolve to the single digest `sha256:710fed19…` with identical per-architecture digests.
+Validated end to end on `planner-llm-agent` 0.2.0: the pull request pushed `beta-pr-2`, the merge promoted that image in **40 seconds** with no build, and `beta-pr-2`, `beta`, `0.2.0`, `0.2`, `0` and `latest` all resolve to the single digest `sha256:710fed19…` with identical per-architecture digests.
 
 ### Docker Layer Cache
 
