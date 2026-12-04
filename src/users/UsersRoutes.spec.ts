@@ -414,6 +414,57 @@ describe("UsersRoutes: user name boundary validation", () => {
   });
 });
 
+describe("UsersRoutes: username case rule", () => {
+  it("logs in with a name that differs only by case from the registered one", async () => {
+    const created = await app.inject({
+      method: "POST",
+      url: "/api/users/",
+      payload: { name: "Admin", password: "admin-pass" },
+    });
+    expect(created.statusCode).toBe(201);
+    expect(created.json().user.name).toBe("Admin");
+
+    const lowerCaseLogin = await app.inject({
+      method: "POST",
+      url: "/api/users/session",
+      payload: { name: "admin", password: "admin-pass" },
+    });
+    expect(lowerCaseLogin.statusCode).toBe(201);
+    // The registered casing is preserved in responses.
+    expect(lowerCaseLogin.json().user.name).toBe("Admin");
+
+    const exactCaseLogin = await app.inject({
+      method: "POST",
+      url: "/api/users/session",
+      payload: { name: "Admin", password: "admin-pass" },
+    });
+    expect(exactCaseLogin.statusCode).toBe(201);
+    expect(exactCaseLogin.json().user.name).toBe("Admin");
+  });
+
+  it("rejects a registration that differs only by case from an existing name", async () => {
+    const adminToken = await bootstrapAdmin("root", "root-pass");
+    const created = await app.inject({
+      method: "POST",
+      url: "/api/users/",
+      payload: { name: "Alice", password: "alice-pass" },
+      headers: auth(adminToken),
+    });
+    expect(created.statusCode).toBe(201);
+
+    for (const name of ["alice", "ALICE", "aLiCe"]) {
+      const duplicate = await app.inject({
+        method: "POST",
+        url: "/api/users/",
+        payload: { name, password: "alice-pass" },
+        headers: auth(adminToken),
+      });
+      expect(duplicate.statusCode).toBe(400);
+      expect(duplicate.json()).toEqual({ error: "Username Already Exists" });
+    }
+  });
+});
+
 describe("UsersRoutes: last-admin guard", () => {
   it("prevents the last admin from demoting themselves", async () => {
     const adminToken = await bootstrapAdmin("root", "root-pass");

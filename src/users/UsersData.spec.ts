@@ -176,6 +176,17 @@ describe("UsersData CRUD (real SQLite database)", () => {
     expect(await UsersDataGet(undefined, "unknown-id")).toBeNull();
   });
 
+  it("should find a user by name regardless of case", async () => {
+    await UsersDataAdd(undefined, makeUser("user-1", "Admin"));
+
+    for (const name of ["admin", "ADMIN", "Admin"]) {
+      const found = await UsersDataGetByName(undefined, name);
+      expect(found?.id).toBe("user-1");
+      // The registered casing is preserved on the returned user.
+      expect(found?.name).toBe("Admin");
+    }
+  });
+
   it("should count users and admins", async () => {
     await UsersDataAdd(undefined, makeUser("user-1", "alice", "admin"));
     await UsersDataAdd(undefined, makeUser("user-2", "bob"));

@@ -38,6 +38,11 @@ export async function UsersDataGet(
   }
 }
 
+/**
+ * Find a user by name. Matching is case-insensitive (`LOWER("name")`) to match
+ * the unique index on `LOWER("name")`; the registered casing is preserved on
+ * the returned user.
+ */
 export async function UsersDataGetByName(
   context: Span | undefined,
   name: string,
@@ -375,7 +380,7 @@ function fromRaw(userRaw: any): User {
 
 const SQL_QUERIES = {
   GET_USER_BY_ID: 'SELECT * FROM users WHERE "id" = ?',
-  GET_USER_BY_NAME: 'SELECT * FROM users WHERE "name" = ?',
+  GET_USER_BY_NAME: 'SELECT * FROM users WHERE LOWER("name") = LOWER(?)',
   LIST_USERS: 'SELECT * FROM users ORDER BY "name" ASC, "id" ASC',
   COUNT_USERS: "SELECT COUNT(*) as count FROM users",
   COUNT_ADMINS: "SELECT COUNT(*) as count FROM users WHERE \"role\" = 'admin'",
