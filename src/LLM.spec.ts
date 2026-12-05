@@ -79,6 +79,23 @@ describe("LLMClient", () => {
       );
     });
 
+    it.each([Number.NaN, Number.POSITIVE_INFINITY, -1, "5000" as unknown as number])(
+      "should fall back to the default timeout for invalid timeoutMs %s",
+      (timeoutMs) => {
+        new LLMClient({
+          apiKey: "key",
+          apiUrl: "https://api.example.com/chat/completions",
+          model: "test-model",
+          timeoutMs,
+          logger: mockLogger,
+        });
+
+        expect(mockedCreate).toHaveBeenCalledWith(
+          expect.objectContaining({ timeout: 120000 }),
+        );
+      },
+    );
+
     it("should disable the client-level timeout when timeoutMs is 0", () => {
       new LLMClient({
         apiKey: "key",

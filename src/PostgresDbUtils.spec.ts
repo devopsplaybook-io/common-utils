@@ -532,6 +532,20 @@ describe("PostgresDbUtils functional API", () => {
     expect(allSpansEnded()).toBe(true);
   });
 
+  it("routes debug SQL through the module logger, not console.log", async () => {
+    functionalPool().query.mockResolvedValue({ rows: [], rowCount: 0 });
+    mockModuleLogger.info.mockClear();
+    const consoleSpy = jest.spyOn(console, "log").mockImplementation(() => {});
+    try {
+      await PostgresDbUtilsQuerySQL(undefined, "SELECT 1 AS one", [], true);
+    } finally {
+      consoleSpy.mockRestore();
+    }
+
+    expect(mockModuleLogger.info).toHaveBeenCalledWith("SELECT 1 AS one");
+    expect(consoleSpy).not.toHaveBeenCalled();
+  });
+
   it("executes reads and returns the rows", async () => {
     functionalPool().query.mockResolvedValue({
       rows: [{ id: 1 }],

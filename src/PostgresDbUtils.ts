@@ -826,7 +826,7 @@ export async function PostgresDbUtilsQuerySQL(
   const span = tracer.startSpan("PostgresDbUtilsQuerySQL", context);
   setDbSpanAttributes(span, sql);
   if (debug) {
-    console.log(sql);
+    logger.info(sql);
   }
   try {
     const result = await requirePool().query(sql, params);

@@ -146,9 +146,14 @@ export class LLMClient {
   constructor(config: LLMClientConfig) {
     this.enabled = !!(config.apiKey && config.apiUrl && config.model);
     this.model = config.model;
-    // `??` (not `||`): `timeoutMs: 0` is the documented way to disable the
-    // timeout and must not fall back to the default.
-    this.timeoutMs = config.timeoutMs ?? 120000;
+    // `timeoutMs: 0` is the documented way to disable the timeout; non-finite
+    // or negative values fall back to the default like NotificationsClient.
+    this.timeoutMs =
+      config.timeoutMs !== undefined &&
+      Number.isFinite(config.timeoutMs) &&
+      config.timeoutMs >= 0
+        ? config.timeoutMs
+        : 120000;
     this.logger = config.logger || consoleLogger;
     this.retry = config.retry;
 
