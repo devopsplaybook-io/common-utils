@@ -4,11 +4,15 @@ import {
   HttpRetryNormalizeOptions,
 } from "./HttpRetry";
 
-function axiosError(status?: number, code?: string): Error {
+function axiosError(
+  status?: number,
+  code?: string,
+  headers: Record<string, string> = {},
+): Error {
   return Object.assign(new Error(status ? `HTTP ${status}` : "network down"), {
     isAxiosError: true,
     code,
-    response: status === undefined ? undefined : { status },
+    response: status === undefined ? undefined : { status, headers },
   });
 }
 
@@ -212,5 +216,76 @@ describe("HttpRetry", () => {
     ).rejects.toThrow("HTTP 503");
 
     expect(onRetry.mock.calls.map((call) => call[1])).toEqual([10, 15, 15]);
+  });
+
+  it("should honour Retry-After on 429, bounded by maxDelayMs", async () => {
+    const operation = jest
+      .fn()
+      .mockRejectedValueOnce(axiosError(429, undefined, { "retry-after": "2" }))
+      .mockResolvedValueOnce("ok");
+    const onRetry = jest.fn();
+
+    await expect(
+      HttpRetry(
+        operation,
+        { maxAttempts: 2, baseDelayMs: 10, maxDelayMs: 50 },
+        onRetry,
+      ),
+    ).resolves.toBe("ok");
+    expect(onRetry).toHaveBeenCalledTimes(1);
+    expect(onRetry).toHaveBeenCalledWith(1, 50, expect.any(Error));
+  });
+
+  it("should not wait when Retry-After is 0", async () => {
+    const operation = jest
+      .fn()
+      .mockRejectedValueOnce(axiosError(429, undefined, { "retry-after": "0" }))
+      .mockResolvedValueOnce("ok");
+    const onRetry = jest.fn();
+
+    await expect(
+      HttpRetry(
+        operation,
+        { maxAttempts: 2, baseDelayMs: 10, maxDelayMs: 50 },
+        onRetry,
+      ),
+    ).resolves.toBe("ok");
+    expect(onRetry).toHaveBeenCalledWith(1, 0, expect.any(Error));
+  });
+
+  it("should fall back to jitter when Retry-After is unparsable", async () => {
+    jest.spyOn(Math, "random").mockReturnValue(0.5);
+    const operation = jest
+      .fn()
+      .mockRejectedValue(
+        axiosError(429, undefined, { "retry-after": "soon" }),
+      );
+    const onRetry = jest.fn();
+
+    await expect(
+      HttpRetry(
+        operation,
+        { maxAttempts: 2, baseDelayMs: 4, maxDelayMs: 100 },
+        onRetry,
+      ),
+    ).rejects.toThrow("HTTP 429");
+    expect(onRetry).toHaveBeenCalledWith(1, 2, expect.any(Error));
+  });
+
+  it("should ignore Retry-After on non-429 responses", async () => {
+    jest.spyOn(Math, "random").mockReturnValue(0.5);
+    const operation = jest
+      .fn()
+      .mockRejectedValue(axiosError(503, undefined, { "retry-after": "2" }));
+    const onRetry = jest.fn();
+
+    await expect(
+      HttpRetry(
+        operation,
+        { maxAttempts: 2, baseDelayMs: 4, maxDelayMs: 100 },
+        onRetry,
+      ),
+    ).rejects.toThrow("HTTP 503");
+    expect(onRetry).toHaveBeenCalledWith(1, 2, expect.any(Error));
   });
 });

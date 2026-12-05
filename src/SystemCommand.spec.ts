@@ -106,7 +106,9 @@ describe("SystemCommandExecFileWithOutput", () => {
 
   it("should honor an explicit timeout option", async () => {
     await expect(
-      SystemCommandExecFileWithOutput("sh", ["-c", "sleep 5"], {
+      // Keep the child short-lived: the timeout kill may not reach a grandchild
+      // (e.g. `sh`'s `sleep`), and a long-lived pipe blocks Jest's exit.
+      SystemCommandExecFileWithOutput("sh", ["-c", "sleep 0.5"], {
         timeout: 100,
       }),
     ).rejects.toThrow();

@@ -278,7 +278,7 @@ export function DbUtilsNoTelemetryQuerySQL(
   debug = false,
 ): any[] | Promise<any[]> {
   if (debug) {
-    console.log(sql);
+    logger?.info(sql);
   }
   const dbType = DbUtilsGetType();
   if (dbType === "postgres") {

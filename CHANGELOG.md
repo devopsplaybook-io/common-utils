@@ -4,6 +4,37 @@ All notable changes to `@devopsplaybook.io/common-utils` are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
 and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.18.0] - 2026-12-05
+
+### Added
+
+- **`HttpRetry` honours `Retry-After`**: on HTTP 429 a valid `Retry-After`
+  header (delta-seconds or an HTTP-date) sets the retry delay, bounded by
+  `maxDelayMs`; missing or unparsable values keep the jittered exponential
+  backoff. 5xx responses are unchanged.
+
+### Fixed
+
+- **`LLMClient` timeout validation**: a non-finite or negative client-level
+  `timeoutMs` now falls back to the 120-second default instead of reaching
+  axios as `timeout: NaN` (`timeoutMs: 0` still disables the timeout).
+- **Clean Jest exit**: the `SystemCommand` explicit-timeout test no longer
+  leaves a long-lived child pipe open, so `npm test` exits without the
+  "Jest did not exit one second after the test run has completed" warning.
+
+### Changed
+
+- **Debug SQL logging**: `PostgresDbUtils` and `DbUtilsNoTelemetry` route the
+  optional `debug` SQL output through the module logger instead of
+  `console.log`, so it is OpenTelemetry-correlated and redactable.
+
+### Dependencies
+
+- `npm audit fix` clears the critical `cross-spawn` dev advisory (7.0.6 →
+  7.1.2). 23 moderate dev-only `minimatch`-chain advisories remain (upstream,
+  would require a breaking `testcontainers` downgrade to force-fix);
+  `npm audit --omit=dev --audit-level=high` reports 0.
+
 ## [2.17.0] - 2026-12-04
 
 ### Added

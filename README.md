@@ -457,7 +457,7 @@ if (llm.isEnabled()) {
 | `LLMResponse`        | `{ content, totalTokens }` normalized response                             |
 | `LLMLogger`          | Minimal logger interface (`info`/`error`, optional `warn`), console by default |
 
-**Behaviour details**: requests are sent with `stream: false` and Bearer authentication; the default timeout is 120 seconds. `timeoutMs` overrides it both on the client (`LLMClientConfig`) and per request (`LLMRequestOptions`), and `timeoutMs: 0` disables the timeout in both places. Provider errors are rethrown as `Error` carrying the provider message when available (e.g., `error.message` from the HTTP response). An empty content is returned as-is — applications that need an empty-content policy (e.g., retry on reasoning models) keep it in their own code. `retry` optionally retries network errors, HTTP 429 and 5xx responses with exponential backoff; it is disabled by default because retrying a completion can duplicate work and billing (see `HttpRetry`).
+**Behaviour details**: requests are sent with `stream: false` and Bearer authentication; the default timeout is 120 seconds. `timeoutMs` overrides it both on the client (`LLMClientConfig`) and per request (`LLMRequestOptions`), and `timeoutMs: 0` disables the timeout in both places. A non-finite or negative client-level `timeoutMs` falls back to the 120-second default (`timeoutMs: 0` still disables it). Provider errors are rethrown as `Error` carrying the provider message when available (e.g., `error.message` from the HTTP response). An empty content is returned as-is — applications that need an empty-content policy (e.g., retry on reasoning models) keep it in their own code. `retry` optionally retries network errors, HTTP 429 and 5xx responses with exponential backoff; it is disabled by default because retrying a completion can duplicate work and billing (see `HttpRetry`).
 
 ---
 
@@ -733,7 +733,7 @@ await TimeoutWait(5000); // wait 5 seconds
 
 #### `HttpRetry` -- Bounded HTTP Retry
 
-Shared retry helper used by the notifications and LLM clients. It retries only transient failures — network/timeout errors (Axios errors without a response), HTTP 429 and 5xx — using exponential backoff with full jitter. Other errors (including 4xx) are rethrown immediately, and a request canceled by the caller (`ERR_CANCELED`, e.g. through an `AbortSignal`) is never retried. Retrying is **disabled by default** (`maxAttempts: 1`) because retrying non-idempotent requests (for example an LLM completion) can duplicate work and billing.
+Shared retry helper used by the notifications and LLM clients. It retries only transient failures — network/timeout errors (Axios errors without a response), HTTP 429 and 5xx — using exponential backoff with full jitter. Other errors (including 4xx) are rethrown immediately, and a request canceled by the caller (`ERR_CANCELED`, e.g. through an `AbortSignal`) is never retried. On HTTP 429 a valid `Retry-After` header (delta-seconds or an HTTP-date) sets the delay instead, bounded by `maxDelayMs`; missing or unparsable values fall back to the jittered backoff. Retrying is **disabled by default** (`maxAttempts: 1`) because retrying non-idempotent requests (for example an LLM completion) can duplicate work and billing.
 
 ```ts
 import { HttpRetry } from "@devopsplaybook.io/common-utils";

@@ -32,14 +32,11 @@ jest.mock("@devopsplaybook.io/otel-utils", () => ({
 
 import * as DbUtilsNoTelemetryModule from "./DbUtilsNoTelemetry";
 
+const mockModuleLogger = { error: jest.fn(), info: jest.fn(), warn: jest.fn() };
+
 beforeAll(() => {
-  const mockLogger = {
-    error: jest.fn(),
-    info: jest.fn(),
-    warn: jest.fn(),
-  } as any;
   DbUtilsNoTelemetryModule.DbUtilsNoTelemetrySetLogger({
-    createModuleLogger: () => mockLogger,
+    createModuleLogger: () => mockModuleLogger,
   } as any);
 });
 
@@ -412,5 +409,20 @@ describe("DbUtilsNoTelemetryQuerySQL (postgres)", () => {
     await expect(DbUtilsNoTelemetryQuerySQL("SELECT * FROM t")).rejects.toThrow(
       "connection lost",
     );
+  });
+});
+
+describe("DbUtilsNoTelemetryQuerySQL (debug logging)", () => {
+  it("routes debug SQL through the module logger, not console.log", async () => {
+    mockPrepare.mockReturnValue({ run: jest.fn(), all: jest.fn(() => []) });
+    const consoleSpy = jest.spyOn(console, "log").mockImplementation(() => {});
+    try {
+      DbUtilsNoTelemetryQuerySQL("SELECT 1 AS one", [], true);
+    } finally {
+      consoleSpy.mockRestore();
+    }
+
+    expect(mockModuleLogger.info).toHaveBeenCalledWith("SELECT 1 AS one");
+    expect(consoleSpy).not.toHaveBeenCalled();
   });
 });

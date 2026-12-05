@@ -81,8 +81,33 @@ export function HttpRetryIsRetryable(error: unknown): boolean {
 }
 
 /**
+ * Parse the `Retry-After` delay of a retryable HTTP 429 response, in
+ * milliseconds. Accepts delta-seconds or an HTTP-date; returns undefined when
+ * the header is missing, unparsable, or the status is not 429.
+ */
+function HttpRetryParseRetryAfterMs(error: unknown): number | undefined {
+  if (!axios.isAxiosError(error) || error.response?.status !== 429) {
+    return undefined;
+  }
+  const headers = error.response.headers as Record<string, unknown> | undefined;
+  const raw = headers?.["retry-after"];
+  const value = Array.isArray(raw) ? raw[0] : raw;
+  if (value === undefined || value === null) {
+    return undefined;
+  }
+  const text = String(value).trim();
+  if (!/^\d+$/.test(text)) {
+    const dateMs = Date.parse(text);
+    return Number.isNaN(dateMs) ? undefined : Math.max(0, dateMs - Date.now());
+  }
+  return Number(text) * 1000;
+}
+
+/**
  * Run `operation`, retrying retryable failures with exponential backoff and
  * full jitter (`random(0, min(maxDelayMs, baseDelayMs * 2^(attempt-1)))`).
+ * On HTTP 429 a valid `Retry-After` header overrides the jittered delay,
+ * bounded by `maxDelayMs`.
  *
  * @param onRetry  Invoked before each wait, for attempt logging.
  */
@@ -101,11 +126,14 @@ export async function HttpRetry<T>(
       if (attempt >= maxAttempts || !HttpRetryIsRetryable(error)) {
         throw error;
       }
-      const ceiling = Math.min(
-        maxDelayMs,
-        baseDelayMs * 2 ** (attempt - 1),
-      );
-      const delayMs = Math.round(Math.random() * ceiling);
+      const retryAfterMs = HttpRetryParseRetryAfterMs(error);
+      const delayMs =
+        retryAfterMs !== undefined
+          ? Math.min(maxDelayMs, retryAfterMs)
+          : Math.round(
+              Math.random() *
+                Math.min(maxDelayMs, baseDelayMs * 2 ** (attempt - 1)),
+            );
       onRetry?.(attempt, delayMs, error);
       await TimeoutWait(delayMs);
       attempt++;
