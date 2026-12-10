@@ -61,13 +61,13 @@ jobs:
           set -e
           # Update root package
           echo "Updating dependencies in root"
-          npx --yes npm-check-updates@23.1.0 -u --target minor
+          npx --yes npm-check-updates@23.1.1 -u --target minor
           npm install
           # Update sub-service packages
           for FOLDER in $(echo "${NPM_SERVICES}" | jq -r '.[]'); do
             echo "Updating dependencies in ${FOLDER}"
             cd "${FOLDER}"
-            npx --yes npm-check-updates@23.1.0 -u --target minor
+            npx --yes npm-check-updates@23.1.1 -u --target minor
             npm install
             cd "${GITHUB_WORKSPACE}"
           done
