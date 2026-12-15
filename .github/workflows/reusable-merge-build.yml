@@ -41,6 +41,9 @@ on:
 # Immutable build strategy: the image validated on the pull request is promoted
 # as-is, so merging runs no build, lint or test.
 #
+# Tags written on merge (by design — keep in sync with the README): `beta`,
+# `<major>`, `<major>.<minor>`, `<major>.<minor>.<patch>` and `latest`.
+#
 # `contents: read` only. Callers run with the default read-only token, whose
 # ceiling is `contents: read, pull-requests: none`, so requesting anything more
 # here makes the caller fail to start with "Invalid workflow file". The PR is

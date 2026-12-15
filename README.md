@@ -829,8 +829,8 @@ This repository's own `pr-check.yml` runs a `workflow-lint` job (`actionlint` v1
 | **NPM Merge**   | `reusable-npm-merge.yml`   | `workflow_call` | Lint, test, build, and publish a release to npm on merge to main. Uploads coverage to Quality Dashboard. Only publishes if the version doesn't already exist. |
 | **NPM PR**      | `reusable-npm-pr.yml`      | `workflow_call` | Lint, test, and build on PR. Publishes a **beta** version tagged `beta` and comments the PR with install instructions.                                        |
 | **NPM Upgrade** | `reusable-npm-upgrade.yml` | `workflow_call` | Runs `npm-check-updates -u`, bumps the patch version of every package whose manifests changed (root and each changed `npm_services` sub-folder), and opens a PR. Skips only when another dependency-update PR is already open. |
-| **PR Verify**   | `reusable-pr-verify.yml`   | `workflow_call` | Matrix build/lint/test for multiple Node.js apps, plus a multi-platform Docker build pushed as `beta-pr-<PR number>`, labelled with the PR head commit, with a shared registry layer cache. The shared `beta` tag is written only by the merge build. For monorepos with Docker images. |
-| **Merge Build** | `reusable-merge-build.yml` | `workflow_call` | Promotes the image validated by the merged PR to the `latest`, `beta`, version, major and minor tags after verifying its revision label, and falls back to a build on mismatch. Runs no build, lint or test.                                      |
+| **PR Verify**   | `reusable-pr-verify.yml`   | `workflow_call` | Matrix build/lint/test for multiple Node.js apps, plus a multi-platform Docker build pushed as `beta-pr-<PR number>` and `beta`, labelled with the PR head commit, with a shared registry layer cache. For monorepos with Docker images. |
+| **Merge Build** | `reusable-merge-build.yml` | `workflow_call` | Promotes the image validated by the merged PR to the `beta`, `<major>`, `<major>.<minor>`, `<major>.<minor>.<patch>` and `latest` tags after verifying its revision label, and falls back to a build on mismatch. Runs no build, lint or test.                                      |
 | **Dependency Audit** | `reusable-npm-audit.yml` | `workflow_call` | Production dependency audit gate: fails on unallowlisted high/critical runtime advisories and reports dev-only advisories in the job summary. Called by PR Verify and Merge Build when `audit_enabled` is true. |
 
 ### Inputs and Secrets
@@ -929,12 +929,14 @@ An invalid allowlist file or entry fails the job as a configuration error and ne
 
 Docker images are built **once**, on the pull request, and **promoted** on merge. The artifact you test is bit-for-bit the artifact you release.
 
-Pull requests publish only their immutable `beta-pr-<PR number>` image. The shared `beta` tag is written **solely by the merge build**, after the PR is validated and merged, so a pull request whose tests later fail can never re-point `beta`, and concurrent pull requests cannot overwrite each other in completion order.
+Pull requests publish their immutable `beta-pr-<PR number>` image **and also move the shared `beta` tag** to the same digest, so deployments that track `beta` can pick up a pull request build for review before it is merged. On merge, the merge build promotes the exact image validated on the pull request to the release tags `beta`, `<major>`, `<major>.<minor>`, `<major>.<minor>.<patch>` (the package version) and `latest`.
+
+> **By design — do not change without being prompted.** Tagging `beta` on pull requests in addition to the immutable `beta-pr-<PR number>` tag, and publishing `beta`, `<major>`, `<major>.<minor>`, `<major>.<minor>.<patch>` and `latest` on merge, is intentional. Do not remove or alter this behavior (for example by restricting `beta` to merge builds) unless explicitly prompted.
 
 | Stage            | Workflow               | Registry tags written                                                                                       |
 | ---------------- | ---------------------- | ----------------------------------------------------------------------------------------------------------- |
-| Pull request     | `reusable-pr-verify`   | `beta-pr-<PR number>` only (identifies this PR's artifact), labelled `org.opencontainers.image.revision=<PR head commit>`; `beta` is not written |
-| Merge to default | `reusable-merge-build` | `<version>`, `<major>`, `<minor>`, `beta` and `latest`, copied from `beta-pr-<PR number>`                            |
+| Pull request     | `reusable-pr-verify`   | `beta-pr-<PR number>` and `beta`, both pointing at this PR's artifact, labelled `org.opencontainers.image.revision=<PR head commit>` |
+| Merge to default | `reusable-merge-build` | `beta`, `<major>`, `<major>.<minor>`, `<major>.<minor>.<patch>` and `latest`, copied from `beta-pr-<PR number>`                            |
 
 On merge the workflow:
 
