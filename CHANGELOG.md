@@ -4,6 +4,29 @@ All notable changes to `@devopsplaybook.io/common-utils` are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
 and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.19.0] - 2026-12-15
+
+### Changed
+
+- **PR verification tags `beta` again**: `reusable-pr-verify.yml` now publishes
+  both the immutable `beta-pr-<PR number>` image and the moving `beta` tag on
+  every pull request, by design, so deployments tracking `beta` can preview a
+  pull request build before merge.
+- **Merge tag set documented**: `reusable-merge-build.yml` promotes the tested
+  PR image to `beta`, `<major>`, `<major>.<minor>`,
+  `<major>.<minor>.<patch>` and `latest`.
+
+### Documentation
+
+- README and AGENTS.md document that tagging `beta` on pull requests and the
+  merge tag set are intentional; future agents must not change this behavior
+  unless explicitly prompted.
+
+### Notes
+
+- Workflow and documentation only; no library code, export or runtime
+  behaviour changed.
+
 ## [2.18.0] - 2026-12-05
 
 ### Added
