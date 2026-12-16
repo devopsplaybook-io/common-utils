@@ -39,6 +39,8 @@ describe("Packaging", () => {
     expect(files).toContain("package.json");
     expect(files).toContain("LICENSE");
     expect(files).toContain("docs/auth-session-policy.md");
+    expect(files).toContain("docs/test-environment/jest.setup.cjs");
+    expect(files).toContain("docs/test-environment/vitest.setup.ts");
     expect(files.some((f) => f.startsWith("dist/"))).toBe(true);
     expect(files.some((f) => f.startsWith("src/"))).toBe(false);
     expect(files.some((f) => f.endsWith(".spec.ts"))).toBe(false);
@@ -77,15 +79,16 @@ describe("Packaging", () => {
       "./fastify-error-handler",
       "./system",
       "./timeout",
+      "./test-environment",
     ];
     const actualSubpaths = Object.keys(pkg.exports)
       .filter((key) => key !== "." && key !== "./package.json")
       .sort();
     expect(actualSubpaths).toEqual([...expectedSubpaths].sort());
     for (const subpath of expectedSubpaths) {
-      expect(
-        (pkg.exports[subpath].types as string).startsWith("./dist/"),
-      ).toBe(true);
+      expect((pkg.exports[subpath].types as string).startsWith("./dist/")).toBe(
+        true,
+      );
       expect(
         (pkg.exports[subpath].default as string).startsWith("./dist/"),
       ).toBe(true);
@@ -138,18 +141,18 @@ describe("Packaging", () => {
     expect(
       atLeast(lock.packages["node_modules/fast-uri"].version, "4.2.3"),
     ).toBe(true);
-    expect(
-      atLeast(lock.packages["node_modules/semver"].version, "7.8.6"),
-    ).toBe(true);
+    expect(atLeast(lock.packages["node_modules/semver"].version, "7.8.6")).toBe(
+      true,
+    );
     for (const [location, entry] of Object.entries(lock.packages)) {
       if (
         (location === "node_modules/semver" ||
           location.endsWith("/node_modules/semver")) &&
         Number((entry as { version: string }).version.split(".")[0]) >= 7
       ) {
-        expect(
-          atLeast((entry as { version: string }).version, "7.8.6"),
-        ).toBe(true);
+        expect(atLeast((entry as { version: string }).version, "7.8.6")).toBe(
+          true,
+        );
       }
     }
   });
@@ -168,7 +171,9 @@ describe("Packaging", () => {
         const compiled = (file as string).replace(/^\.\/dist\//, "");
         const source = (
           compiled.startsWith("src/") ? compiled : path.basename(compiled)
-        ).replace(/\.d\.ts$/, ".ts").replace(/\.js$/, ".ts");
+        )
+          .replace(/\.d\.ts$/, ".ts")
+          .replace(/\.js$/, ".ts");
         expect(fs.existsSync(path.join(repoRoot, source))).toBe(true);
       }
     }

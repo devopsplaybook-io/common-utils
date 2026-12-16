@@ -46,23 +46,24 @@ npm install @devopsplaybook.io/common-utils
 
 **Subpath imports** -- every module is also exposed as a subpath export, so importing one module never pulls in the whole barrel (and with it the native database drivers):
 
-| Subpath                                       | Module                                       |
-| --------------------------------------------- | -------------------------------------------- |
-| `@devopsplaybook.io/common-utils/otel`        | `createOTelContext`                          |
-| `@devopsplaybook.io/common-utils/config`      | `ConfigBase`                                 |
-| `@devopsplaybook.io/common-utils/db`          | `DbUtils` facade                             |
-| `@devopsplaybook.io/common-utils/db/sqlite`   | `SqlDbUtils`                                 |
-| `@devopsplaybook.io/common-utils/db/postgres` | `PostgresDbUtils` + `PostgresSchemaDbUtils`  |
-| `@devopsplaybook.io/common-utils/db/no-telemetry` | `DbUtilsNoTelemetry`                     |
-| `@devopsplaybook.io/common-utils/users`       | auth/users/routes module                     |
-| `@devopsplaybook.io/common-utils/users/login-codes` | login-with-code backend (core, routes, reference store) |
-| `@devopsplaybook.io/common-utils/users/login-codes/testing` | `LoginCodesStore` conformance suite |
-| `@devopsplaybook.io/common-utils/notifications` | `NotificationsClient`                      |
-| `@devopsplaybook.io/common-utils/llm`         | `LLMClient`                                  |
-| `@devopsplaybook.io/common-utils/http-retry`  | `HttpRetry`                                  |
-| `@devopsplaybook.io/common-utils/fastify-error-handler` | `FastifyErrorHandlerRegister`       |
-| `@devopsplaybook.io/common-utils/system`      | `SystemCommandExecute`                       |
-| `@devopsplaybook.io/common-utils/timeout`     | `TimeoutWait`                                |
+| Subpath                                                     | Module                                                  |
+| ----------------------------------------------------------- | ------------------------------------------------------- |
+| `@devopsplaybook.io/common-utils/otel`                      | `createOTelContext`                                     |
+| `@devopsplaybook.io/common-utils/config`                    | `ConfigBase`                                            |
+| `@devopsplaybook.io/common-utils/db`                        | `DbUtils` facade                                        |
+| `@devopsplaybook.io/common-utils/db/sqlite`                 | `SqlDbUtils`                                            |
+| `@devopsplaybook.io/common-utils/db/postgres`               | `PostgresDbUtils` + `PostgresSchemaDbUtils`             |
+| `@devopsplaybook.io/common-utils/db/no-telemetry`           | `DbUtilsNoTelemetry`                                    |
+| `@devopsplaybook.io/common-utils/users`                     | auth/users/routes module                                |
+| `@devopsplaybook.io/common-utils/users/login-codes`         | login-with-code backend (core, routes, reference store) |
+| `@devopsplaybook.io/common-utils/users/login-codes/testing` | `LoginCodesStore` conformance suite                     |
+| `@devopsplaybook.io/common-utils/notifications`             | `NotificationsClient`                                   |
+| `@devopsplaybook.io/common-utils/llm`                       | `LLMClient`                                             |
+| `@devopsplaybook.io/common-utils/http-retry`                | `HttpRetry`                                             |
+| `@devopsplaybook.io/common-utils/fastify-error-handler`     | `FastifyErrorHandlerRegister`                           |
+| `@devopsplaybook.io/common-utils/system`                    | `SystemCommandExecute`                                  |
+| `@devopsplaybook.io/common-utils/timeout`                   | `TimeoutWait`                                           |
+| `@devopsplaybook.io/common-utils/test-environment`          | hermetic test env cleanup helper                        |
 
 The root import (`@devopsplaybook.io/common-utils`) works unchanged. The published tarball contains only `dist/` (no sources, specs or workflows); requiring `package.json` through `@devopsplaybook.io/common-utils/package.json` is also allowed.
 
@@ -122,52 +123,52 @@ await config.reload();
 
 **Built-in fields** (pre-registered, no `addConfigField` needed):
 
-| Field                                             | Default                              | Sensitive                           |
-| ------------------------------------------------- | ------------------------------------ | ----------------------------------- |
-| `VERSION`                                         | library version (`package.json`)     | No                                  |
-| `SERVICE_ID`                                      | constructor argument                 | No                                  |
-| `API_PORT`                                        | `8080`                               | No                                  |
-| `JWT_VALIDITY_DURATION`                           | `2592000` (30 days)                  | No                                  |
-| `JWT_REVOCATION_ENABLED`                          | `false`                              | No                                  |
-| `JWT_SESSION_MAX_DURATION`                        | `2592000` (30 days, `<= 0` disables) | No                                  |
-| `JWT_ISSUER`                                      | `"devopsplaybook.io"` (`""` disables)| No                                  |
-| `JWT_AUDIENCE`                                    | `"devopsplaybook.io"` (`""` disables)| No                                  |
-| `API_TOKENS_MAX_PER_USER`                         | `100`                                | No                                  |
-| `AUTH_RATE_LIMIT_LOGIN_MAX`                       | `10` (`<= 0` disables)               | No                                  |
-| `AUTH_RATE_LIMIT_LOGIN_IP_MAX`                    | `0` (disabled)                       | No                                  |
-| `AUTH_RATE_LIMIT_REFRESH_MAX`                     | `60` (`<= 0` disables)               | No                                  |
-| `AUTH_RATE_LIMIT_STATUS_MAX`                      | `60` (`<= 0` disables)               | No                                  |
-| `AUTH_RATE_LIMIT_WINDOW_SECONDS`                  | `60`                                 | No                                  |
-| `LOGIN_CODE_ENABLED`                              | `false` (opt-in)                     | No                                  |
-| `LOGIN_CODE_TTL_SECONDS`                          | `300` (clamped to 30-3600)           | No                                  |
-| `LOGIN_CODE_ROTATION_SECONDS`                     | `30` (clamped to 5-300)              | No                                  |
-| `LOGIN_CODE_GRACE_SECONDS`                        | `30` (clamped to 0-600, capped at `LOGIN_CODE_ROTATION_SECONDS`) | No |
-| `LOGIN_CODE_POLL_INTERVAL_MS`                     | `2000` (clamped to 250-60000)        | No                                  |
-| `LOGIN_CODE_MAX_ATTEMPTS`                         | `5` (clamped to 1-100)               | No                                  |
-| `LOGIN_CODE_MAX_PENDING`                          | `100` (clamped to 1-1000000)         | No                                  |
-| `LOGIN_CODE_RATE_LIMIT_CREATE_MAX`                | `10` (`<= 0` disables)               | No                                  |
-| `LOGIN_CODE_RATE_LIMIT_POLL_MAX`                  | `120` (`<= 0` disables)              | No                                  |
-| `LOGIN_CODE_RATE_LIMIT_APPROVE_MAX`               | `10` (`<= 0` disables)               | No                                  |
-| `LOGIN_CODE_APPROVE_REQUIRE_PASSWORD`             | `false`                              | No                                  |
-| `PASSWORD_MIN_LENGTH`                             | `0` (non-empty only)                 | No                                  |
-| `BCRYPT_ROUNDS`                                   | `10` (clamped to 10-15)              | No                                  |
-| `API_TOKENS_REVOKE_ON_PASSWORD_CHANGE`            | `false`                              | No                                  |
-| `CORS_POLICY_ORIGIN`                              | `""`                                 | No                                  |
-| `DATA_DIR`                                        | `/data`                              | No                                  |
-| `JWT_KEY`                                         | `""` (DB-managed, see `AuthInit`)    | Yes                                 |
-| `LOG_LEVEL`                                       | `"info"`                             | No                                  |
-| `DATABASE_TYPE`                                   | `"sqlite"`                           | No                                  |
-| `DATABASE_POSTGRES_HOST`                          | `""`                                 | No                                  |
-| `DATABASE_POSTGRES_PORT`                          | `5432`                               | No                                  |
-| `DATABASE_POSTGRES_USER`                          | `""`                                 | No                                  |
-| `DATABASE_POSTGRES_PASSWORD`                      | `""`                                 | Yes                                 |
-| `DATABASE_POSTGRES_DATABASE`                      | `""`                                 | No                                  |
-| `DATABASE_POSTGRES_STATEMENT_TIMEOUT_MS`          | `0` (disabled)                       | No                                  |
-| `DATABASE_POSTGRES_IDLE_IN_TRANSACTION_TIMEOUT_MS` | `0` (disabled)                      | No                                  |
-| `DATABASE_SQLITE_JOURNAL_MODE`                    | `""` (SQLite default)                | No                                  |
-| `DATABASE_SQLITE_BUSY_TIMEOUT_MS`                 | `0` (driver default)                 | No                                  |
-| `DATABASE_SQLITE_FOREIGN_KEYS`                    | `true`                               | No                                  |
-| All `OPENTELEMETRY_COLLECTOR_*` fields            | Various                              | No (except `_AUTHORIZATION_HEADER`) |
+| Field                                              | Default                                                          | Sensitive                           |
+| -------------------------------------------------- | ---------------------------------------------------------------- | ----------------------------------- |
+| `VERSION`                                          | library version (`package.json`)                                 | No                                  |
+| `SERVICE_ID`                                       | constructor argument                                             | No                                  |
+| `API_PORT`                                         | `8080`                                                           | No                                  |
+| `JWT_VALIDITY_DURATION`                            | `2592000` (30 days)                                              | No                                  |
+| `JWT_REVOCATION_ENABLED`                           | `false`                                                          | No                                  |
+| `JWT_SESSION_MAX_DURATION`                         | `2592000` (30 days, `<= 0` disables)                             | No                                  |
+| `JWT_ISSUER`                                       | `"devopsplaybook.io"` (`""` disables)                            | No                                  |
+| `JWT_AUDIENCE`                                     | `"devopsplaybook.io"` (`""` disables)                            | No                                  |
+| `API_TOKENS_MAX_PER_USER`                          | `100`                                                            | No                                  |
+| `AUTH_RATE_LIMIT_LOGIN_MAX`                        | `10` (`<= 0` disables)                                           | No                                  |
+| `AUTH_RATE_LIMIT_LOGIN_IP_MAX`                     | `0` (disabled)                                                   | No                                  |
+| `AUTH_RATE_LIMIT_REFRESH_MAX`                      | `60` (`<= 0` disables)                                           | No                                  |
+| `AUTH_RATE_LIMIT_STATUS_MAX`                       | `60` (`<= 0` disables)                                           | No                                  |
+| `AUTH_RATE_LIMIT_WINDOW_SECONDS`                   | `60`                                                             | No                                  |
+| `LOGIN_CODE_ENABLED`                               | `false` (opt-in)                                                 | No                                  |
+| `LOGIN_CODE_TTL_SECONDS`                           | `300` (clamped to 30-3600)                                       | No                                  |
+| `LOGIN_CODE_ROTATION_SECONDS`                      | `30` (clamped to 5-300)                                          | No                                  |
+| `LOGIN_CODE_GRACE_SECONDS`                         | `30` (clamped to 0-600, capped at `LOGIN_CODE_ROTATION_SECONDS`) | No                                  |
+| `LOGIN_CODE_POLL_INTERVAL_MS`                      | `2000` (clamped to 250-60000)                                    | No                                  |
+| `LOGIN_CODE_MAX_ATTEMPTS`                          | `5` (clamped to 1-100)                                           | No                                  |
+| `LOGIN_CODE_MAX_PENDING`                           | `100` (clamped to 1-1000000)                                     | No                                  |
+| `LOGIN_CODE_RATE_LIMIT_CREATE_MAX`                 | `10` (`<= 0` disables)                                           | No                                  |
+| `LOGIN_CODE_RATE_LIMIT_POLL_MAX`                   | `120` (`<= 0` disables)                                          | No                                  |
+| `LOGIN_CODE_RATE_LIMIT_APPROVE_MAX`                | `10` (`<= 0` disables)                                           | No                                  |
+| `LOGIN_CODE_APPROVE_REQUIRE_PASSWORD`              | `false`                                                          | No                                  |
+| `PASSWORD_MIN_LENGTH`                              | `0` (non-empty only)                                             | No                                  |
+| `BCRYPT_ROUNDS`                                    | `10` (clamped to 10-15)                                          | No                                  |
+| `API_TOKENS_REVOKE_ON_PASSWORD_CHANGE`             | `false`                                                          | No                                  |
+| `CORS_POLICY_ORIGIN`                               | `""`                                                             | No                                  |
+| `DATA_DIR`                                         | `/data`                                                          | No                                  |
+| `JWT_KEY`                                          | `""` (DB-managed, see `AuthInit`)                                | Yes                                 |
+| `LOG_LEVEL`                                        | `"info"`                                                         | No                                  |
+| `DATABASE_TYPE`                                    | `"sqlite"`                                                       | No                                  |
+| `DATABASE_POSTGRES_HOST`                           | `""`                                                             | No                                  |
+| `DATABASE_POSTGRES_PORT`                           | `5432`                                                           | No                                  |
+| `DATABASE_POSTGRES_USER`                           | `""`                                                             | No                                  |
+| `DATABASE_POSTGRES_PASSWORD`                       | `""`                                                             | Yes                                 |
+| `DATABASE_POSTGRES_DATABASE`                       | `""`                                                             | No                                  |
+| `DATABASE_POSTGRES_STATEMENT_TIMEOUT_MS`           | `0` (disabled)                                                   | No                                  |
+| `DATABASE_POSTGRES_IDLE_IN_TRANSACTION_TIMEOUT_MS` | `0` (disabled)                                                   | No                                  |
+| `DATABASE_SQLITE_JOURNAL_MODE`                     | `""` (SQLite default)                                            | No                                  |
+| `DATABASE_SQLITE_BUSY_TIMEOUT_MS`                  | `0` (driver default)                                             | No                                  |
+| `DATABASE_SQLITE_FOREIGN_KEYS`                     | `true`                                                           | No                                  |
+| All `OPENTELEMETRY_COLLECTOR_*` fields             | Various                                                          | No (except `_AUTHORIZATION_HEADER`) |
 
 `VERSION` is detected from the library's own `package.json` (correct also for the published layout, read once per process) and can be overridden like any other field via the `VERSION` environment variable or the config file. `SERVICE_ID` can be overridden the same way. Values loaded from the environment or the config file are coerced to the type of the default value (numbers, booleans, arrays), so `"DATABASE_POSTGRES_PORT": "5433"` in `config.json` is applied as the number `5433`. Boolean strings are case-insensitive (`true/false`, `1/0`, `yes/no`); an invalid number, boolean or JSON value rejects `reload()` with an explicit error instead of silently keeping a string or disabling a feature. Re-registering an existing field through `addConfigField` merges aliases, never drops its `sensitive` flag, and makes its current value the new default. Defaults are captured from the instance on the first `reload()`, after the subclass field initializers have run, so a subclass overriding a base field (for example a longer `JWT_VALIDITY_DURATION`) keeps its declared default. **Pitfall**: with common-utils `<= 2.9.2` that capture did not exist — the base constructor registered `JWT_VALIDITY_DURATION` (and every other field) with its library default before the subclass field initializer ran, and `reload()` restored it, so a subclass override was silently discarded unless the subclass re-registered the field with `addConfigField` after assignment. From 2.10.1 the override is honoured; re-registering remains harmless and is the safest habit. Renewal thresholds must always stay below the token lifetime. A config file that exists but cannot be read or parsed is logged (a missing file is normal and stays silent). An unsupported `DATABASE_TYPE` makes `DbUtilsInit` reject with an explicit error.
 
@@ -219,11 +220,11 @@ const changes = SqlDbUtilsExecSQL(
 
 Optional SQLite pragmas are applied when the database is opened:
 
-| Config field                     | Effect                                                                 |
-| -------------------------------- | ---------------------------------------------------------------------- |
-| `DATABASE_SQLITE_JOURNAL_MODE`   | `delete` (default), `truncate`, `persist`, `memory`, `wal` or `off`    |
-| `DATABASE_SQLITE_BUSY_TIMEOUT_MS`| How long a write waits for a lock before failing (`0` = driver default)|
-| `DATABASE_SQLITE_FOREIGN_KEYS`   | Enable `PRAGMA foreign_keys` (default on, matching better-sqlite3)     |
+| Config field                      | Effect                                                                  |
+| --------------------------------- | ----------------------------------------------------------------------- |
+| `DATABASE_SQLITE_JOURNAL_MODE`    | `delete` (default), `truncate`, `persist`, `memory`, `wal` or `off`     |
+| `DATABASE_SQLITE_BUSY_TIMEOUT_MS` | How long a write waits for a lock before failing (`0` = driver default) |
+| `DATABASE_SQLITE_FOREIGN_KEYS`    | Enable `PRAGMA foreign_keys` (default on, matching better-sqlite3)      |
 
 ---
 
@@ -231,15 +232,15 @@ Optional SQLite pragmas are applied when the database is opened:
 
 Async (Promise-based) database operations using `pg.Pool`, with OTel tracing.
 
-| Export                             | Signature                      | Description                              |
-| ---------------------------------- | ------------------------------ | ---------------------------------------- |
-| `PostgresDbUtilsSetOTel`           | `(tracer, logger)`             | Inject OTel instances                    |
-| `PostgresDbUtilsInit`              | `(span, config, sqlDir)`       | Create pool and run migrations           |
-| `PostgresDbUtilsExecSQL`           | `(span, sql, params?)`         | Execute write, returns `Promise<number>` |
-| `PostgresDbUtilsQuerySQL`          | `(span, sql, params?, debug?)` | Execute read, returns `Promise<any[]>`   |
-| `PostgresDbUtilsExecSQLFile`       | `(span, filename)`             | Execute an entire SQL file               |
-| `PostgresDbUtilsGetPool`           | `()`                           | Returns the `pg.Pool` instance; throws before `PostgresDbUtilsInit` |
-| `PostgresDbUtilsTransaction`       | `(span, callback)`             | Run a callback on one client inside `BEGIN`/`COMMIT`, rolling back on error |
+| Export                             | Signature                      | Description                                                                           |
+| ---------------------------------- | ------------------------------ | ------------------------------------------------------------------------------------- |
+| `PostgresDbUtilsSetOTel`           | `(tracer, logger)`             | Inject OTel instances                                                                 |
+| `PostgresDbUtilsInit`              | `(span, config, sqlDir)`       | Create pool and run migrations                                                        |
+| `PostgresDbUtilsExecSQL`           | `(span, sql, params?)`         | Execute write, returns `Promise<number>`                                              |
+| `PostgresDbUtilsQuerySQL`          | `(span, sql, params?, debug?)` | Execute read, returns `Promise<any[]>`                                                |
+| `PostgresDbUtilsExecSQLFile`       | `(span, filename)`             | Execute an entire SQL file                                                            |
+| `PostgresDbUtilsGetPool`           | `()`                           | Returns the `pg.Pool` instance; throws before `PostgresDbUtilsInit`                   |
+| `PostgresDbUtilsTransaction`       | `(span, callback)`             | Run a callback on one client inside `BEGIN`/`COMMIT`, rolling back on error           |
 | `PostgresDbUtilsTransactionStart`  | `(span)`                       | **Deprecated** — `BEGIN` on a pooled connection; warns at call time, removed in 3.0.0 |
 | `PostgresDbUtilsTransactionCommit` | `(span)`                       | **Deprecated** — may commit a different session; warns at call time, removed in 3.0.0 |
 
@@ -284,17 +285,17 @@ await AuthDb.transaction(span, async (client) => {
 await AuthDb.closeAll();
 ```
 
-| Method                                            | Description                                         |
-| ------------------------------------------------- | --------------------------------------------------- |
-| `new PostgresSchemaDbUtils(schemaName)`           | Create instance for a specific schema               |
-| `initOTel(tracer, logger)`                        | Inject OTel instances (shared across all instances) |
-| `initSchema(context, config, sqlDir)`             | Create schema pool and run migrations               |
+| Method                                            | Description                                                                                                                           |
+| ------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
+| `new PostgresSchemaDbUtils(schemaName)`           | Create instance for a specific schema                                                                                                 |
+| `initOTel(tracer, logger)`                        | Inject OTel instances (shared across all instances)                                                                                   |
+| `initSchema(context, config, sqlDir)`             | Create schema pool and run migrations                                                                                                 |
 | `initRuntimePool(config)`                         | Create (or replace) the shared runtime pool; returns `Promise<void>` that resolves once the previous pool is closed (`config` change) |
-| `execSQL(context, sql, params?, useSchemaPool?)`  | Execute write, returns `Promise<number>`            |
-| `execSQLFile(context, filename, useSchemaPool?)`  | Execute an entire SQL file                          |
-| `querySQL(context, sql, params?, useSchemaPool?)` | Execute read, returns `Promise<any[]>`              |
-| `transaction(context, callback, useSchemaPool?)`  | Run callback inside a transaction                   |
-| `closeAll()`                                      | Close all pools managed by this instance            |
+| `execSQL(context, sql, params?, useSchemaPool?)`  | Execute write, returns `Promise<number>`                                                                                              |
+| `execSQLFile(context, filename, useSchemaPool?)`  | Execute an entire SQL file                                                                                                            |
+| `querySQL(context, sql, params?, useSchemaPool?)` | Execute read, returns `Promise<any[]>`                                                                                                |
+| `transaction(context, callback, useSchemaPool?)`  | Run callback inside a transaction                                                                                                     |
+| `closeAll()`                                      | Close all pools managed by this instance                                                                                              |
 
 `useSchemaPool` (default `false`) selects between the shared runtime pool (application queries — call `initRuntimePool(config)` first) and the schema-specific pool created by `initSchema` (migrations, schema administration). The default is `false`; pass `true` explicitly for schema-pool access.
 
@@ -375,6 +376,41 @@ Repeated statements are compiled once per connection: prepared statements are ca
 
 ---
 
+#### `TestEnvironment` -- Hermetic Test Setup
+
+`clearConfigEnvironment(env = process.env)` deletes ambient integration/config environment variables and returns the removed keys. The generic matching list is:
+
+- prefixes: `OPENTELEMETRY_`, `OTEL_`, `PLANNER_`, `NOTIFICATIONS_`, `KUBERNETES_WEB_TOKEN_`, `GH_TOKEN`, `GITHUB_TOKEN`, `GIT_`
+- exact names: `DATA_DIR`, `CONFIG_FILE`
+
+Unrelated settings such as `TEST_POSTGRES`, `DATABASE_POSTGRES_*`, `POSTGRES_*`, `NODE_ENV`, `TZ`, `PATH` and cloud provider credentials (`AWS_*`, etc.) are preserved. `registerTestEnvironmentCleanup({ beforeEach })` clears immediately and registers the same cleanup for every `beforeEach`.
+
+The module is exported both from the root barrel and from the Node-builtin-free `@devopsplaybook.io/common-utils/test-environment` subpath, so web test setups can import it too. Ready-to-use snippets are shipped under `docs/test-environment/`:
+
+Jest (`jest.setup.cjs`, referenced from `setupFilesAfterEnv`):
+
+```js
+const {
+  registerTestEnvironmentCleanup,
+} = require("@devopsplaybook.io/common-utils/test-environment");
+registerTestEnvironmentCleanup({ beforeEach });
+```
+
+Vitest (`vitest.setup.ts`, referenced from `setupFiles`):
+
+```ts
+import { beforeEach } from "vitest";
+import { clearConfigEnvironment } from "@devopsplaybook.io/common-utils/test-environment";
+clearConfigEnvironment();
+beforeEach(() => {
+  clearConfigEnvironment();
+});
+```
+
+Place this setup last in `setupFilesAfterEnv`/`setupFiles` so it clears anything set by earlier setup files. Tests that need intentional environment variables must set them inside the test or a `beforeEach` defined after setup (setup hooks run first). OTel exporters are suppressed automatically when `NODE_ENV=test`; a test suite that asserts exporter wiring may opt in locally with `OPENTELEMETRY_TEST_EXPORT=true` in that test only — never set it globally for suites that could reach a live collector.
+
+---
+
 #### `Notifications` -- Central Notifications Client
 
 Fail-safe client for sending notifications to the central notifications service (the `notifications` project). The client never throws when misconfigured: it is simply disabled, the integration status is logged exactly once at construction time, and follow-up `send` calls on a disabled client are silent and resolve to `null`.
@@ -404,14 +440,14 @@ await client.send({
 });
 ```
 
-| Export                 | Description                                                       |
-| ---------------------- | ----------------------------------------------------------------- |
-| `NotificationsClient`  | HTTP client with `send` plus `info`/`success`/`warning`/`error` helpers |
+| Export                 | Description                                                                        |
+| ---------------------- | ---------------------------------------------------------------------------------- |
+| `NotificationsClient`  | HTTP client with `send` plus `info`/`success`/`warning`/`error` helpers            |
 | `NotificationsConfig`  | `{ apiEndpoint, apiToken, timeoutMs?, retry?, logger? }` constructor configuration |
-| `NotificationPayload`  | `{ title, body?, source?, severity?, data? }` request payload      |
-| `NotificationResponse` | Shape returned by the notifications API                            |
-| `NotificationSeverity` | `"info" \| "warning" \| "error" \| "success"`                    |
-| `NotificationsLogger` | Minimal logger interface (`info`/`warn`/`error`), console by default |
+| `NotificationPayload`  | `{ title, body?, source?, severity?, data? }` request payload                      |
+| `NotificationResponse` | Shape returned by the notifications API                                            |
+| `NotificationSeverity` | `"info" \| "warning" \| "error" \| "success"`                                      |
+| `NotificationsLogger`  | Minimal logger interface (`info`/`warn`/`error`), console by default               |
 
 **Behaviour when not configured**: when `apiEndpoint` or `apiToken` is empty the client logs `"Notifications integration disabled (...)"` once at construction and every `send`/helper call resolves to `null` without logging, so the parent application never fails.
 
@@ -448,14 +484,14 @@ if (llm.isEnabled()) {
 }
 ```
 
-| Export               | Description                                                                |
-| -------------------- | -------------------------------------------------------------------------- |
-| `LLMClient`          | HTTP client with `isEnabled()` and `request(messages, options?)`           |
-| `LLMClientConfig`    | `{ apiKey, apiUrl, model, timeoutMs?, retry?, logger? }` constructor configuration |
-| `LLMMessage`         | `{ role, content }` chat message                                           |
-| `LLMRequestOptions`  | `{ jsonMode?, model?, timeoutMs? }` per-request overrides                  |
-| `LLMResponse`        | `{ content, totalTokens }` normalized response                             |
-| `LLMLogger`          | Minimal logger interface (`info`/`error`, optional `warn`), console by default |
+| Export              | Description                                                                        |
+| ------------------- | ---------------------------------------------------------------------------------- |
+| `LLMClient`         | HTTP client with `isEnabled()` and `request(messages, options?)`                   |
+| `LLMClientConfig`   | `{ apiKey, apiUrl, model, timeoutMs?, retry?, logger? }` constructor configuration |
+| `LLMMessage`        | `{ role, content }` chat message                                                   |
+| `LLMRequestOptions` | `{ jsonMode?, model?, timeoutMs? }` per-request overrides                          |
+| `LLMResponse`       | `{ content, totalTokens }` normalized response                                     |
+| `LLMLogger`         | Minimal logger interface (`info`/`error`, optional `warn`), console by default     |
 
 **Behaviour details**: requests are sent with `stream: false` and Bearer authentication; the default timeout is 120 seconds. `timeoutMs` overrides it both on the client (`LLMClientConfig`) and per request (`LLMRequestOptions`), and `timeoutMs: 0` disables the timeout in both places. A non-finite or negative `timeoutMs` is ignored in both places: client-level falls back to the 120-second default, and a per-request override falls back to the client-level timeout (`timeoutMs: 0` still disables it). Provider errors are rethrown as `Error` carrying the provider message when available (e.g., `error.message` from the HTTP response); the error's `cause` is the sanitized `{ name, message, status?, code? }` object, never the raw Axios error (whose config carries the Authorization header). An empty content is returned as-is — applications that need an empty-content policy (e.g., retry on reasoning models) keep it in their own code. `retry` optionally retries network errors, HTTP 429 and 5xx responses with exponential backoff; it is disabled by default because retrying a completion can duplicate work and billing (see `HttpRetry`).
 
@@ -489,38 +525,38 @@ fastify.register(new UsersRoutes().getRoutes, {
 });
 ```
 
-| Export                       | Description                                                            |
-| ---------------------------- | ---------------------------------------------------------------------- |
-| `AuthSetOTel`                | Injects the OTel tracer used by the auth module (before `AuthInit`)    |
-| `AuthInit`                   | Registers app scopes, then resolves the JWT key: a non-empty configured `JWT_KEY` wins (never persisted); otherwise the key is loaded from `metadata` or generated and persisted (under an advisory lock) |
-| `AuthGenerateJWT`            | Signs a JWT for a user (admins get all scopes). Optional `{ sessionStartedAt }` preserves the absolute session clock across renewals; the token carries `iat`, `exp`, `sessionStartedAt`, `iss`, `aud` and a random `jti` |
-| `AuthSessionExpired`         | `true` when a `UserSession` exceeded `JWT_SESSION_MAX_DURATION` (measured from `sessionStartedAt`, falling back to `issuedAt`; `<= 0` disables) |
-| `AuthGetLiveUser`            | Resolves the user behind the request credentials from the database (resolved once per request, including negative results); `null` when unauthenticated, deleted or revoked. **Use this for authorization.** |
-| `AuthMustBeAuthenticated`    | Guard: 401 `UNAUTHENTICATED` when not authenticated / user deleted, otherwise any valid JWT or user API token |
-| `AuthMustBeAdmin`            | Guard: 401 `UNAUTHENTICATED` when unauthenticated, 403 `FORBIDDEN` when the **live** role is not `admin` |
-| `AuthHasScope`               | Guard: 401 `UNAUTHENTICATED` when unauthenticated, 403 `FORBIDDEN` unless the **live** user is admin or has the scope |
-| `AuthGetUserSession`         | Returns the `UserSession` decoded from the request credentials (claims; display only, never authorization) |
-| `AUTH_ERROR_CODE_UNAUTHENTICATED` / `AUTH_ERROR_CODE_FORBIDDEN` / `AUTH_ERROR_CODE_INVALID_CREDENTIALS` | Stable machine-readable codes (`"UNAUTHENTICATED"`, `"FORBIDDEN"`, `"INVALID_CREDENTIALS"`) |
-| `AuthJwtRevocationEnabled` / `AuthGetApiTokensMaxPerUser` | Current `JWT_REVOCATION_ENABLED` / `API_TOKENS_MAX_PER_USER` values |
-| `AuthGetRateLimitLoginMax` / `AuthGetRateLimitRefreshMax` / `AuthGetRateLimitWindowSeconds` | Current `AUTH_RATE_LIMIT_*` values (defaults 10 / 60 / 60) |
-| `AuthGetRateLimitLoginIpMax` / `AuthGetRateLimitStatusMax` | Optional per-IP login limit (default `0` = off) and status-endpoint limit (default `60`) |
-| `AuthGetJwtSessionMaxDuration` / `AuthGetJwtIssuer` / `AuthGetJwtAudience` | Current `JWT_SESSION_MAX_DURATION` / `JWT_ISSUER` / `JWT_AUDIENCE` values |
-| `AuthSetAuditHandler` / `AuthAuditEmit` / `AuthAuditEvent` | Structured audit events (see **Audit events** below) |
-| `User`, `UserRole`, `UserScope` | User model; scopes are application-defined strings. `User.fromJson(payload)` returns `null` when the payload is missing **or has no `id`** — it never fabricates a fresh identity for an unidentified payload |
-| `UserSession`                | Decoded session: `isAuthenticated`, `userId`, `userName`, `role`, `scopes` plus display metadata `credentialType` (`"jwt"` / `"api_token"`), `issuedAt`, `expiresAt`, `sessionStartedAt` |
-| `UserApiToken`               | API token model (only the SHA-256 hash is persisted)                   |
-| `UserPasswordSetPolicy` / `UserPasswordGetMinLength` / `UserPasswordGetBcryptRounds` | Install a password policy (minimum length, optional custom validator and bcrypt cost) and read the effective values |
-| `UserPasswordValidate`       | Returns an error message when a password violates the policy/72-byte bcrypt limit, otherwise `null` |
-| `UserPasswordSetPassword` / `UserPasswordCheckPassword` / `UserPasswordCheckPasswordDummy` | bcrypt hashing, verification and the timing-equalizing dummy compare |
-| `UsersDataSetOTel`           | Injects the OTel tracer used by the users data module                  |
-| `UsersData*`                 | Users table CRUD (`Get`, `GetByName`, `List`, `Count`, `CountAdmins`, `Add`, `UpdateUser`, `UpdatePassword`, `Delete`, `BumpTokenVersion`) |
-| `UsersDataAddIfEmpty`        | First-admin bootstrap insert (`(span, user, { lock? })`): serialised by the `users_bootstrap` advisory lock by default, `{ lock: false }` only when the caller already holds it |
-| `isUniqueViolationError`     | Detects unique-constraint violations (SQLite/Postgres)                 |
-| `UsersApiTokensDataSetOTel`  | Injects the OTel tracer (and optional `StandardLogger`) used by the API tokens data module |
-| `UsersApiTokensData*`        | API tokens table CRUD (`Get`, `GetByTokenHash`, `ListByUser`, `CountByUser`, `Add`, `Delete`, `DeleteByUser`, `SetLastUsed`) |
-| `UsersRoutes`                | Fastify routes: `GET /status/initialization`, `POST /session` (login), `POST /session/refresh` (renew an authenticated session), user CRUD, `PUT /password`, API tokens (`POST/GET /tokens`, `DELETE /tokens/:id`); login/refresh/status are rate limited. `getRoutes(fastify, { rateLimitStore? })` accepts an optional shared rate-limit store |
-| `UsersRoutesOptions`         | `{ rateLimitStore?: FastifyRateLimitStoreCtor, loginCodes?: LoginCodesRoutesOptions }` — inject a shared rate-limit store and/or enable the login-with-code routes |
-| `LoginCodesRoutes`           | Fastify plugin for the opt-in login-with-code protocol (see the next section); `createLoginCodesStoreCommonUtils()` returns the reference `LoginCodesStore` over the `DbUtils` facade |
+| Export                                                                                                  | Description                                                                                                                                                                                                                                                                                                                                      |
+| ------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `AuthSetOTel`                                                                                           | Injects the OTel tracer used by the auth module (before `AuthInit`)                                                                                                                                                                                                                                                                              |
+| `AuthInit`                                                                                              | Registers app scopes, then resolves the JWT key: a non-empty configured `JWT_KEY` wins (never persisted); otherwise the key is loaded from `metadata` or generated and persisted (under an advisory lock)                                                                                                                                        |
+| `AuthGenerateJWT`                                                                                       | Signs a JWT for a user (admins get all scopes). Optional `{ sessionStartedAt }` preserves the absolute session clock across renewals; the token carries `iat`, `exp`, `sessionStartedAt`, `iss`, `aud` and a random `jti`                                                                                                                        |
+| `AuthSessionExpired`                                                                                    | `true` when a `UserSession` exceeded `JWT_SESSION_MAX_DURATION` (measured from `sessionStartedAt`, falling back to `issuedAt`; `<= 0` disables)                                                                                                                                                                                                  |
+| `AuthGetLiveUser`                                                                                       | Resolves the user behind the request credentials from the database (resolved once per request, including negative results); `null` when unauthenticated, deleted or revoked. **Use this for authorization.**                                                                                                                                     |
+| `AuthMustBeAuthenticated`                                                                               | Guard: 401 `UNAUTHENTICATED` when not authenticated / user deleted, otherwise any valid JWT or user API token                                                                                                                                                                                                                                    |
+| `AuthMustBeAdmin`                                                                                       | Guard: 401 `UNAUTHENTICATED` when unauthenticated, 403 `FORBIDDEN` when the **live** role is not `admin`                                                                                                                                                                                                                                         |
+| `AuthHasScope`                                                                                          | Guard: 401 `UNAUTHENTICATED` when unauthenticated, 403 `FORBIDDEN` unless the **live** user is admin or has the scope                                                                                                                                                                                                                            |
+| `AuthGetUserSession`                                                                                    | Returns the `UserSession` decoded from the request credentials (claims; display only, never authorization)                                                                                                                                                                                                                                       |
+| `AUTH_ERROR_CODE_UNAUTHENTICATED` / `AUTH_ERROR_CODE_FORBIDDEN` / `AUTH_ERROR_CODE_INVALID_CREDENTIALS` | Stable machine-readable codes (`"UNAUTHENTICATED"`, `"FORBIDDEN"`, `"INVALID_CREDENTIALS"`)                                                                                                                                                                                                                                                      |
+| `AuthJwtRevocationEnabled` / `AuthGetApiTokensMaxPerUser`                                               | Current `JWT_REVOCATION_ENABLED` / `API_TOKENS_MAX_PER_USER` values                                                                                                                                                                                                                                                                              |
+| `AuthGetRateLimitLoginMax` / `AuthGetRateLimitRefreshMax` / `AuthGetRateLimitWindowSeconds`             | Current `AUTH_RATE_LIMIT_*` values (defaults 10 / 60 / 60)                                                                                                                                                                                                                                                                                       |
+| `AuthGetRateLimitLoginIpMax` / `AuthGetRateLimitStatusMax`                                              | Optional per-IP login limit (default `0` = off) and status-endpoint limit (default `60`)                                                                                                                                                                                                                                                         |
+| `AuthGetJwtSessionMaxDuration` / `AuthGetJwtIssuer` / `AuthGetJwtAudience`                              | Current `JWT_SESSION_MAX_DURATION` / `JWT_ISSUER` / `JWT_AUDIENCE` values                                                                                                                                                                                                                                                                        |
+| `AuthSetAuditHandler` / `AuthAuditEmit` / `AuthAuditEvent`                                              | Structured audit events (see **Audit events** below)                                                                                                                                                                                                                                                                                             |
+| `User`, `UserRole`, `UserScope`                                                                         | User model; scopes are application-defined strings. `User.fromJson(payload)` returns `null` when the payload is missing **or has no `id`** — it never fabricates a fresh identity for an unidentified payload                                                                                                                                    |
+| `UserSession`                                                                                           | Decoded session: `isAuthenticated`, `userId`, `userName`, `role`, `scopes` plus display metadata `credentialType` (`"jwt"` / `"api_token"`), `issuedAt`, `expiresAt`, `sessionStartedAt`                                                                                                                                                         |
+| `UserApiToken`                                                                                          | API token model (only the SHA-256 hash is persisted)                                                                                                                                                                                                                                                                                             |
+| `UserPasswordSetPolicy` / `UserPasswordGetMinLength` / `UserPasswordGetBcryptRounds`                    | Install a password policy (minimum length, optional custom validator and bcrypt cost) and read the effective values                                                                                                                                                                                                                              |
+| `UserPasswordValidate`                                                                                  | Returns an error message when a password violates the policy/72-byte bcrypt limit, otherwise `null`                                                                                                                                                                                                                                              |
+| `UserPasswordSetPassword` / `UserPasswordCheckPassword` / `UserPasswordCheckPasswordDummy`              | bcrypt hashing, verification and the timing-equalizing dummy compare                                                                                                                                                                                                                                                                             |
+| `UsersDataSetOTel`                                                                                      | Injects the OTel tracer used by the users data module                                                                                                                                                                                                                                                                                            |
+| `UsersData*`                                                                                            | Users table CRUD (`Get`, `GetByName`, `List`, `Count`, `CountAdmins`, `Add`, `UpdateUser`, `UpdatePassword`, `Delete`, `BumpTokenVersion`)                                                                                                                                                                                                       |
+| `UsersDataAddIfEmpty`                                                                                   | First-admin bootstrap insert (`(span, user, { lock? })`): serialised by the `users_bootstrap` advisory lock by default, `{ lock: false }` only when the caller already holds it                                                                                                                                                                  |
+| `isUniqueViolationError`                                                                                | Detects unique-constraint violations (SQLite/Postgres)                                                                                                                                                                                                                                                                                           |
+| `UsersApiTokensDataSetOTel`                                                                             | Injects the OTel tracer (and optional `StandardLogger`) used by the API tokens data module                                                                                                                                                                                                                                                       |
+| `UsersApiTokensData*`                                                                                   | API tokens table CRUD (`Get`, `GetByTokenHash`, `ListByUser`, `CountByUser`, `Add`, `Delete`, `DeleteByUser`, `SetLastUsed`)                                                                                                                                                                                                                     |
+| `UsersRoutes`                                                                                           | Fastify routes: `GET /status/initialization`, `POST /session` (login), `POST /session/refresh` (renew an authenticated session), user CRUD, `PUT /password`, API tokens (`POST/GET /tokens`, `DELETE /tokens/:id`); login/refresh/status are rate limited. `getRoutes(fastify, { rateLimitStore? })` accepts an optional shared rate-limit store |
+| `UsersRoutesOptions`                                                                                    | `{ rateLimitStore?: FastifyRateLimitStoreCtor, loginCodes?: LoginCodesRoutesOptions }` — inject a shared rate-limit store and/or enable the login-with-code routes                                                                                                                                                                               |
+| `LoginCodesRoutes`                                                                                      | Fastify plugin for the opt-in login-with-code protocol (see the next section); `createLoginCodesStoreCommonUtils()` returns the reference `LoginCodesStore` over the `DbUtils` facade                                                                                                                                                            |
 
 **Live authorization**: the guards (`AuthMustBeAuthenticated`, `AuthMustBeAdmin`, `AuthHasScope`) and `AuthGetLiveUser` resolve the user from the database on every request. The credential resolution runs once per request and caches **negative results too**: the in-flight resolution is stored as a single promise on the request (`req._jwtPromise`) before any await, so concurrent helpers share it instead of observing a half-resolved credential, and a revoked or invalid credential rejected by the first helper call cannot authorize a later guard or route handler in the same request. An unauthenticated request performs no repeated lookups. A guard and the route handler still share at most one live-user read (cached as `req._authLiveUserPromise`, so concurrent helpers await the same read). The JWT `role`/`scopes` claims are therefore **not** authoritative: a demoted admin loses admin rights on the next request, a revoked scope is denied immediately and a deleted user is rejected. `AuthGetUserSession` still returns the claims and must only be used for display/non-authorization purposes. With `JWT_REVOCATION_ENABLED` the tokenVersion check reuses the same live-user read.
 
@@ -574,12 +610,12 @@ The limiter is registered lazily by `UsersRoutes` (`@fastify/rate-limit`, `hook:
 
 **Schema requirements**
 
-| Table               | Columns                                                                                     | Notes                                                                                                                              |
-| ------------------- | ------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------- |
-| `users`             | `id`, `name`, `passwordEncrypted`, `role`, `scopes`                                          | Add a **case-insensitive unique index** on the name (`CREATE UNIQUE INDEX ... ON users (LOWER("name"))`): login and the create pre-check compare `LOWER("name")` as well, so that index is authoritative and duplicate names differing only by case (e.g. `"Admin"` / `"admin"`) are rejected with 400. With `JWT_REVOCATION_ENABLED` also add `"tokenVersion" INTEGER DEFAULT 0`. |
-| `users_api_tokens`  | `id`, `name`, `userId`, `tokenHash`, `dateCreated`                                           | Unique index on `tokenHash` and an index on `userId`. Optional additive migration for token expiry / last use: `"expiresAt" TEXT`, `"lastUsedAt" TEXT`. |
+| Table               | Columns                                                                                                                                                                                                                             | Notes                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
+| ------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `users`             | `id`, `name`, `passwordEncrypted`, `role`, `scopes`                                                                                                                                                                                 | Add a **case-insensitive unique index** on the name (`CREATE UNIQUE INDEX ... ON users (LOWER("name"))`): login and the create pre-check compare `LOWER("name")` as well, so that index is authoritative and duplicate names differing only by case (e.g. `"Admin"` / `"admin"`) are rejected with 400. With `JWT_REVOCATION_ENABLED` also add `"tokenVersion" INTEGER DEFAULT 0`.                                                                              |
+| `users_api_tokens`  | `id`, `name`, `userId`, `tokenHash`, `dateCreated`                                                                                                                                                                                  | Unique index on `tokenHash` and an index on `userId`. Optional additive migration for token expiry / last use: `"expiresAt" TEXT`, `"lastUsedAt" TEXT`.                                                                                                                                                                                                                                                                                                         |
 | `users_login_codes` | `id`, `requestTokenHash`, `codeHash`, `previousCodeHash`, `codeExpiresAt`, `previousCodeExpiresAt`, `status`, `createdAt`, `updatedAt`, `expiresAt`, `approvedAt`, `approvedByUserId`, `consumedAt`, `attempts`, `requestUserAgent` | Only when the login-with-code feature is used. `requestTokenHash` is `UNIQUE`; a unique index on `codeHash`, an index on `(status, expiresAt)`, a partial index on `previousCodeHash` (`WHERE "previousCodeHash" IS NOT NULL`, for the rotation-grace lookup) and an index on `createdAt` (for lazy cleanup) are created by the same migration. No foreign key on `approvedByUserId` (deleting a user must neither cascade nor block; redemption fails closed). |
-| `metadata`          | created by `init-0000.sql`                                                                   | Stores the JWT key and the applied migration versions.                                                                             |
+| `metadata`          | created by `init-0000.sql`                                                                                                                                                                                                          | Stores the JWT key and the applied migration versions.                                                                                                                                                                                                                                                                                                                                                                                                          |
 
 SQL is written SQLite-first; the `DbUtils` facade converts placeholders for Postgres.
 
@@ -617,24 +653,24 @@ import {
 await fastify.register(LoginCodesRoutes, {
   prefix: "/api/login-codes",
   store: createLoginCodesStoreCommonUtils(),
-  hashKey: () => mySigningKey,           // default: AuthGetJwtKey()
-  getApprovingUser: mySessionResolver,   // default: live JWT user, API tokens rejected
-  getUserById: myUserLookup,             // live approver re-read at redemption (fail closed)
-  issueSession: mySessionIssuer,         // default: AuthGenerateJWT
-  verifyPassword: myPasswordCheck,       // only used with approveRequiresPassword
-  onEvent: myAuditSink,                  // default: AuthAuditEmit
-  rateLimitStore: mySharedStore,         // optional, multi-replica limits
+  hashKey: () => mySigningKey, // default: AuthGetJwtKey()
+  getApprovingUser: mySessionResolver, // default: live JWT user, API tokens rejected
+  getUserById: myUserLookup, // live approver re-read at redemption (fail closed)
+  issueSession: mySessionIssuer, // default: AuthGenerateJWT
+  verifyPassword: myPasswordCheck, // only used with approveRequiresPassword
+  onEvent: myAuditSink, // default: AuthAuditEmit
+  rateLimitStore: mySharedStore, // optional, multi-replica limits
 });
 ```
 
-| Method | Path (under the prefix) | Auth | Purpose |
-| --- | --- | --- | --- |
-| `GET` | `/capabilities` | none | `{ enabled, available, codeLength, rotationSeconds, graceSeconds, ttlSeconds, pollIntervalMs, approveRequiresPassword, serverTime }`; never 5xx (a probe/key error answers `available:false`) |
-| `POST` | `/` (trailing slash) | none, per-IP limit | `201 { requestToken, code, codeExpiresAt, expiresAt, serverTime }`; `503` when disabled/table missing/key empty, `429` at the pending cap |
-| `POST` | `/poll` | request token in body, per-token limit | `pending` (with a new `code` only after a rotation), `approved` (`token` + `user`), or `expired`/`cancelled`/`failed` |
-| `POST` | `/preview` | interactive session | Device label, raw user agent, request timestamps; consumes one attempt |
-| `POST` | `/approve` | interactive session | `{ approved: true }`; API tokens are rejected with 403 `Session Token Required` |
-| `POST` | `/cancel` | request token in body | Idempotent cancellation while pending; expired requests answer `200 { status: "expired" }`; approved/consumed requests answer 409 `ALREADY_USED` |
+| Method | Path (under the prefix) | Auth                                   | Purpose                                                                                                                                                                                       |
+| ------ | ----------------------- | -------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `GET`  | `/capabilities`         | none                                   | `{ enabled, available, codeLength, rotationSeconds, graceSeconds, ttlSeconds, pollIntervalMs, approveRequiresPassword, serverTime }`; never 5xx (a probe/key error answers `available:false`) |
+| `POST` | `/` (trailing slash)    | none, per-IP limit                     | `201 { requestToken, code, codeExpiresAt, expiresAt, serverTime }`; `503` when disabled/table missing/key empty, `429` at the pending cap                                                     |
+| `POST` | `/poll`                 | request token in body, per-token limit | `pending` (with a new `code` only after a rotation), `approved` (`token` + `user`), or `expired`/`cancelled`/`failed`                                                                         |
+| `POST` | `/preview`              | interactive session                    | Device label, raw user agent, request timestamps; consumes one attempt                                                                                                                        |
+| `POST` | `/approve`              | interactive session                    | `{ approved: true }`; API tokens are rejected with 403 `Session Token Required`                                                                                                               |
+| `POST` | `/cancel`               | request token in body                  | Idempotent cancellation while pending; expired requests answer `200 { status: "expired" }`; approved/consumed requests answer 409 `ALREADY_USED`                                              |
 
 Requests live `LOGIN_CODE_TTL_SECONDS` (default 300 s). While pending, `/poll` lazily rotates the code every `LOGIN_CODE_ROTATION_SECONDS` (default 30, minimum 5) and returns the new plaintext code in that response; the previous hash stays valid for `LOGIN_CODE_GRACE_SECONDS` (default 30) so in-flight typing is not punished, clamped to `min(grace, rotation)` so a timed rotation never discards a still-valid previous code. `refreshCode: true` forces a rotation (after the 5 s minimum) to recover a lost code. The global pending cap counts only live pending rows (`status = 'pending'` and `expiresAt > now`), so expired rows never block new requests; lazy cleanup deletes old rows in bounded batches, throttled to once per 60 s per route instance. Redemption is a single atomic `approved → consumed` update, the approver is re-read live, and every mutation is a compare-and-set SQL statement, so the state machine is safe across replicas. Expiry and failure transitions happen lazily on `/poll` and `/cancel`; there is no scheduler and no in-memory state. A resolved non-empty HMAC key is cached for the process lifetime, while an empty or failed resolution is retried on later requests; a successful availability probe is cached per route instance and negative probes are retried, with the store keeping only a missing-table cache. Every response sends `Cache-Control: no-store`, `Pragma: no-cache` and `Vary: Authorization`.
 
@@ -712,12 +748,12 @@ const listing = await SystemCommandExecFile("ls", ["-la", userPath]);
 const result = await SystemCommandExecFileWithOutput("ls", ["-la", userPath]);
 ```
 
-| Export                         | Description                                                                  |
-| ------------------------------ | ---------------------------------------------------------------------------- |
-| `SystemCommandExecute`         | Run a shell command, resolves stdout; on failure the rejection error carries the captured `stdout`/`stderr` |
-| `SystemCommandExecuteWithOutput` | Same, but resolves `{ stdout, stderr }`                                    |
-| `SystemCommandExecFile`        | Run an executable **without a shell** with literal arguments (no metacharacter interpretation), resolves stdout |
-| `SystemCommandExecFileWithOutput` | Same, but resolves `{ stdout, stderr }`                                   |
+| Export                            | Description                                                                                                     |
+| --------------------------------- | --------------------------------------------------------------------------------------------------------------- |
+| `SystemCommandExecute`            | Run a shell command, resolves stdout; on failure the rejection error carries the captured `stdout`/`stderr`     |
+| `SystemCommandExecuteWithOutput`  | Same, but resolves `{ stdout, stderr }`                                                                         |
+| `SystemCommandExecFile`           | Run an executable **without a shell** with literal arguments (no metacharacter interpretation), resolves stdout |
+| `SystemCommandExecFileWithOutput` | Same, but resolves `{ stdout, stderr }`                                                                         |
 
 > **Security**: `SystemCommandExecute` and `SystemCommandExecuteWithOutput` run the command string through a shell — **never interpolate untrusted input** (user input, request payloads, stored values) into it. Use `SystemCommandExecFile` / `SystemCommandExecFileWithOutput` for user-controlled values.
 
@@ -743,16 +779,17 @@ import { HttpRetry } from "@devopsplaybook.io/common-utils";
 const response = await HttpRetry(
   () => axios.get(url),
   { maxAttempts: 3, baseDelayMs: 250, maxDelayMs: 10000 },
-  (attempt, delayMs) => logger.warn(`attempt ${attempt} failed; retrying in ${delayMs} ms`),
+  (attempt, delayMs) =>
+    logger.warn(`attempt ${attempt} failed; retrying in ${delayMs} ms`),
 );
 ```
 
-| Export                       | Description                                                              |
-| ---------------------------- | ------------------------------------------------------------------------ |
-| `HttpRetry`                  | Run an operation with bounded, jittered backoff                          |
-| `HttpRetryOptions`           | `{ maxAttempts?, baseDelayMs?, maxDelayMs? }` (attempts capped at 10)    |
-| `HttpRetryNormalizeOptions`  | Validate and clamp options to their defaults                             |
-| `HttpRetryIsRetryable`       | `true` for network errors, HTTP 429 and 5xx (never for `ERR_CANCELED`)   |
+| Export                      | Description                                                            |
+| --------------------------- | ---------------------------------------------------------------------- |
+| `HttpRetry`                 | Run an operation with bounded, jittered backoff                        |
+| `HttpRetryOptions`          | `{ maxAttempts?, baseDelayMs?, maxDelayMs? }` (attempts capped at 10)  |
+| `HttpRetryNormalizeOptions` | Validate and clamp options to their defaults                           |
+| `HttpRetryIsRetryable`      | `true` for network errors, HTTP 429 and 5xx (never for `ERR_CANCELED`) |
 
 #### `FastifyErrorHandler` -- Safe Error Responses
 
@@ -768,17 +805,17 @@ FastifyErrorHandlerRegister(fastify);
 // ... register plugins and routes
 ```
 
-| Response | Body |
-| --- | --- |
-| 5xx | `{ statusCode, error: <status label>, message: <status label> }` — the thrown message and `code` are logged server-side at error level and never sent to the client |
-| 4xx | `{ statusCode, error, message, code? }` — message and code are kept so validation and plugin errors (rate limiting, payload limits, invalid bodies) stay actionable |
+| Response | Body                                                                                                                                                                |
+| -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 5xx      | `{ statusCode, error: <status label>, message: <status label> }` — the thrown message and `code` are logged server-side at error level and never sent to the client |
+| 4xx      | `{ statusCode, error, message, code? }` — message and code are kept so validation and plugin errors (rate limiting, payload limits, invalid bodies) stay actionable |
 
 A status already set on the reply is kept, matching Fastify's default handler; the original error is always logged for 5xx responses, so server-side observability keeps the details the client no longer sees.
 
-| Export                        | Description                                                        |
-| ----------------------------- | ------------------------------------------------------------------ |
-| `FastifyErrorHandlerRegister` | Install the safe error handler on a `FastifyInstance`              |
-| `FastifyErrorHandlerBody`     | Shape of the JSON body produced by the handler                     |
+| Export                        | Description                                           |
+| ----------------------------- | ----------------------------------------------------- |
+| `FastifyErrorHandlerRegister` | Install the safe error handler on a `FastifyInstance` |
+| `FastifyErrorHandlerBody`     | Shape of the JSON body produced by the handler        |
 
 ### Quick Start
 
@@ -826,24 +863,24 @@ This repository's own `pr-check.yml` runs a `workflow-lint` job (`actionlint` v1
 
 ### Reusable Workflows
 
-| Workflow        | File                       | Trigger         | Purpose                                                                                                                                                       |
-| --------------- | -------------------------- | --------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **NPM Merge**   | `reusable-npm-merge.yml`   | `workflow_call` | Lint, test, build, and publish a release to npm on merge to main. Uploads coverage to Quality Dashboard. Only publishes if the version doesn't already exist. |
-| **NPM PR**      | `reusable-npm-pr.yml`      | `workflow_call` | Lint, test, and build on PR. Publishes a **beta** version tagged `beta` and comments the PR with install instructions.                                        |
-| **NPM Upgrade** | `reusable-npm-upgrade.yml` | `workflow_call` | Runs `npm-check-updates -u`, bumps the patch version of every package whose manifests changed (root and each changed `npm_services` sub-folder), and opens a PR. Skips only when another dependency-update PR is already open. |
-| **PR Verify**   | `reusable-pr-verify.yml`   | `workflow_call` | Matrix build/lint/test for multiple Node.js apps, plus a multi-platform Docker build pushed as `beta-pr-<PR number>` and `beta`, labelled with the PR head commit, with a shared registry layer cache. For monorepos with Docker images. |
-| **Merge Build** | `reusable-merge-build.yml` | `workflow_call` | Promotes the image validated by the merged PR to the `beta`, `<major>`, `<major>.<minor>`, `<major>.<minor>.<patch>` and `latest` tags after verifying its revision label, and falls back to a build on mismatch. Runs no build, lint or test.                                      |
-| **Dependency Audit** | `reusable-npm-audit.yml` | `workflow_call` | Production dependency audit gate: fails on unallowlisted high/critical runtime advisories and reports dev-only advisories in the job summary. Called by PR Verify and Merge Build when `audit_enabled` is true. |
+| Workflow             | File                       | Trigger         | Purpose                                                                                                                                                                                                                                        |
+| -------------------- | -------------------------- | --------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **NPM Merge**        | `reusable-npm-merge.yml`   | `workflow_call` | Lint, test, build, and publish a release to npm on merge to main. Uploads coverage to Quality Dashboard. Only publishes if the version doesn't already exist.                                                                                  |
+| **NPM PR**           | `reusable-npm-pr.yml`      | `workflow_call` | Lint, test, and build on PR. Publishes a **beta** version tagged `beta` and comments the PR with install instructions.                                                                                                                         |
+| **NPM Upgrade**      | `reusable-npm-upgrade.yml` | `workflow_call` | Runs `npm-check-updates -u`, bumps the patch version of every package whose manifests changed (root and each changed `npm_services` sub-folder), and opens a PR. Skips only when another dependency-update PR is already open.                 |
+| **PR Verify**        | `reusable-pr-verify.yml`   | `workflow_call` | Matrix build/lint/test for multiple Node.js apps, plus a multi-platform Docker build pushed as `beta-pr-<PR number>` and `beta`, labelled with the PR head commit, with a shared registry layer cache. For monorepos with Docker images.       |
+| **Merge Build**      | `reusable-merge-build.yml` | `workflow_call` | Promotes the image validated by the merged PR to the `beta`, `<major>`, `<major>.<minor>`, `<major>.<minor>.<patch>` and `latest` tags after verifying its revision label, and falls back to a build on mismatch. Runs no build, lint or test. |
+| **Dependency Audit** | `reusable-npm-audit.yml`   | `workflow_call` | Production dependency audit gate: fails on unallowlisted high/critical runtime advisories and reports dev-only advisories in the job summary. Called by PR Verify and Merge Build when `audit_enabled` is true.                                |
 
 ### Inputs and Secrets
 
 #### NPM Workflows (`reusable-npm-merge`, `reusable-npm-pr`)
 
-| Input              | Required | Default | Description                                               |
-| ------------------ | -------- | ------- | --------------------------------------------------------- |
-| `node_version`     | No       | `"22"`  | Node.js version                                           |
-| `npm_package_name` | Yes      | --      | npm package name (e.g. `@devopsplaybook.io/common-utils`) |
-| `publish_provenance` | No     | `false` | Publish with npm provenance (NPM Merge only; the caller must grant `id-token: write`) |
+| Input                | Required | Default | Description                                                                           |
+| -------------------- | -------- | ------- | ------------------------------------------------------------------------------------- |
+| `node_version`       | No       | `"22"`  | Node.js version                                                                       |
+| `npm_package_name`   | Yes      | --      | npm package name (e.g. `@devopsplaybook.io/common-utils`)                             |
+| `publish_provenance` | No       | `false` | Publish with npm provenance (NPM Merge only; the caller must grant `id-token: write`) |
 
 | Secret                    | Required | Description                               |
 | ------------------------- | -------- | ----------------------------------------- |
@@ -862,13 +899,13 @@ The workflow skips only when this branch or another pull request titled `chore: 
 
 #### Docker/Node Workflows (`reusable-pr-verify`, `reusable-merge-build`)
 
-| Input                  | Required | Default                      | Description                           |
-| ---------------------- | -------- | ---------------------------- | ------------------------------------- |
-| `docker_platforms`     | No       | `linux/arm64/v8,linux/amd64` | Docker build platforms                |
-| `node_app_directories` | No       | `""`                         | JSON array of Node.js app directories (build/lint/test, and the dependency audit when enabled) |
-| `node_version`         | No       | `"22"`                       | Node.js version                       |
-| `audit_enabled`        | No       | `false`                      | Run the dependency audit gate (see below) |
-| `audit_allowlist_path` | No       | `.github/audit-allowlist.json` | Path to the audit allowlist JSON, relative to the repository root |
+| Input                  | Required | Default                        | Description                                                                                    |
+| ---------------------- | -------- | ------------------------------ | ---------------------------------------------------------------------------------------------- |
+| `docker_platforms`     | No       | `linux/arm64/v8,linux/amd64`   | Docker build platforms                                                                         |
+| `node_app_directories` | No       | `""`                           | JSON array of Node.js app directories (build/lint/test, and the dependency audit when enabled) |
+| `node_version`         | No       | `"22"`                         | Node.js version                                                                                |
+| `audit_enabled`        | No       | `false`                        | Run the dependency audit gate (see below)                                                      |
+| `audit_allowlist_path` | No       | `.github/audit-allowlist.json` | Path to the audit allowlist JSON, relative to the repository root                              |
 
 `reusable-merge-build` declares the same inputs so existing callers keep working. It only reads `docker_platforms` (build fallback path) and the audit inputs (`audit_enabled`, `audit_allowlist_path`, plus `node_app_directories`/`node_version`); it runs no build, lint or test.
 
@@ -886,10 +923,10 @@ The workflow skips only when this branch or another pull request titled `chore: 
 `reusable-npm-audit.yml` audits every directory in `node_app_directories` with npm's built-in audit (it reads `package-lock.json`, no dependency install is needed). Enable it in either caller workflow:
 
 ```yaml
-    with:
-      node_app_directories: '["server","web"]'
-      audit_enabled: true
-      # audit_allowlist_path: ".github/audit-allowlist.json"   # default
+with:
+  node_app_directories: '["server","web"]'
+  audit_enabled: true
+  # audit_allowlist_path: ".github/audit-allowlist.json"   # default
 ```
 
 - **Blocking:** `npm audit --omit=dev` — every `high` or `critical` advisory affecting production dependencies fails the job, unless an active `runtime` allowlist entry covers it. Aggregate entries (whose `via` lists dependency names only) are not gated directly; the leaf advisory is evaluated on its own entry.
@@ -917,13 +954,13 @@ Accepted exceptions live in a JSON file in the consuming repository (default `.g
 }
 ```
 
-| Field              | Rules                                                                                                        |
-| ------------------ | ------------------------------------------------------------------------------------------------------------ |
-| `id`               | GHSA id (`GHSA-xxxx-xxxx-xxxx`); matched together with `package`                                             |
-| `package`          | Package name as reported by npm audit                                                                        |
-| `scope`            | `runtime` entries can suppress the blocking gate; `dev` entries only annotate the informational report       |
-| `reason`, `owner`  | Required free text: why the exception was accepted and who owns it                                            |
-| `expires`          | `YYYY-MM-DD` (UTC). Expired entries never suppress the gate                                                   |
+| Field             | Rules                                                                                                  |
+| ----------------- | ------------------------------------------------------------------------------------------------------ |
+| `id`              | GHSA id (`GHSA-xxxx-xxxx-xxxx`); matched together with `package`                                       |
+| `package`         | Package name as reported by npm audit                                                                  |
+| `scope`           | `runtime` entries can suppress the blocking gate; `dev` entries only annotate the informational report |
+| `reason`, `owner` | Required free text: why the exception was accepted and who owns it                                     |
+| `expires`         | `YYYY-MM-DD` (UTC). Expired entries never suppress the gate                                            |
 
 An invalid allowlist file or entry fails the job as a configuration error and never suppresses an advisory. Keep entries time-boxed and review them before the expiry date.
 
@@ -935,10 +972,10 @@ Pull requests publish their immutable `beta-pr-<PR number>` image **and also mov
 
 > **By design — do not change without being prompted.** Tagging `beta` on pull requests in addition to the immutable `beta-pr-<PR number>` tag, and publishing `beta`, `<major>`, `<major>.<minor>`, `<major>.<minor>.<patch>` and `latest` on merge, is intentional. Do not remove or alter this behavior (for example by restricting `beta` to merge builds) unless explicitly prompted.
 
-| Stage            | Workflow               | Registry tags written                                                                                       |
-| ---------------- | ---------------------- | ----------------------------------------------------------------------------------------------------------- |
+| Stage            | Workflow               | Registry tags written                                                                                                                |
+| ---------------- | ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
 | Pull request     | `reusable-pr-verify`   | `beta-pr-<PR number>` and `beta`, both pointing at this PR's artifact, labelled `org.opencontainers.image.revision=<PR head commit>` |
-| Merge to default | `reusable-merge-build` | `beta`, `<major>`, `<major>.<minor>`, `<major>.<minor>.<patch>` and `latest`, copied from `beta-pr-<PR number>`                            |
+| Merge to default | `reusable-merge-build` | `beta`, `<major>`, `<major>.<minor>`, `<major>.<minor>.<patch>` and `latest`, copied from `beta-pr-<PR number>`                      |
 
 On merge the workflow:
 
