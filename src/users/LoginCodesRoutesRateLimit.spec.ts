@@ -92,7 +92,7 @@ async function createApp(
     enabled: true,
     ttlSeconds: 300,
     rotationSeconds: 30,
-    graceSeconds: 60,
+    graceSeconds: 30,
     pollIntervalMs: 2000,
     maxAttempts: 100,
     maxPending: 1000,

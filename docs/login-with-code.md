@@ -29,7 +29,7 @@ The routes live under a configurable prefix. `UsersRoutes` mounts them at
 | `POST` | `/poll` | request token in body, per-token limit | pending / approved / expired / cancelled / failed (below) | `400 INVALID_CODE`, `409 ALREADY_USED`, `429`, `503` |
 | `POST` | `/preview` | interactive session | `200 { deviceLabel, userAgent, createdAt, expiresAt, userName, serverTime }` | `400 INVALID_CODE`, `401 UNAUTHENTICATED`, `403 FORBIDDEN`, `429`, `503` |
 | `POST` | `/approve` | interactive session | `200 { approved: true, expiresAt, serverTime }` | `400 INVALID_CODE`, `400 PASSWORD_REQUIRED`, `401`, `403`, `429`, `503` |
-| `POST` | `/cancel` | request token in body | `200 { status: "cancelled", serverTime }` (idempotent) | `400 INVALID_CODE`, `409 ALREADY_USED`, `429`, `503` |
+| `POST` | `/cancel` | request token in body | `200 { status: "cancelled", serverTime }` (idempotent while unexpired) or `200 { status: "expired", expiresAt, serverTime }` past TTL | `400 INVALID_CODE`, `409 ALREADY_USED`, `429`, `503` |
 
 Every response carries `Cache-Control: no-store`, `Pragma: no-cache`,
 `Vary: Authorization` and a `serverTime` ISO timestamp. Error bodies are
@@ -61,14 +61,17 @@ scheduler and no in-memory state.
 
 1. Resolve availability: feature enabled, HMAC key present, table present —
    otherwise `503 LOGIN_CODE_UNAVAILABLE`.
-2. Lazy cleanup: delete up to 100 rows created more than 24 h ago.
+2. Lazy cleanup: delete up to 100 rows created more than 24 h ago (throttled
+   to once per 60 s per route instance).
 3. Generate a 256-bit base64url request token (only its SHA-256 is stored), an
    8 character base20 code (`BCDFGHJKLMNPQRSTVWXZ`, ~34.6 bits; only its
    HMAC-SHA256 is stored) and a UUID row id.
-4. Insert under a global pending cap (`LOGIN_CODE_MAX_PENDING`, default 100).
-   The insert is a single conditional statement serialised with an advisory
-   lock on Postgres, so concurrent replicas cannot exceed the cap. Unique
-   collisions are retried up to three times.
+4. Insert under a global pending cap (`LOGIN_CODE_MAX_PENDING`, default 100)
+   that counts only **live** pending rows (`status = 'pending'` and
+   `expiresAt > now`), so expired pending rows never block new requests. The
+   insert is a single conditional statement serialised with an advisory lock on
+   Postgres, so concurrent replicas cannot exceed the cap. Unique collisions
+   are retried up to three times.
 5. Return the token and the plaintext code **once**. The store never has the
    plaintext code after this response.
 
@@ -96,8 +99,12 @@ scheduler and no in-memory state.
 - `cancelled` / `failed` → `200 { status, expiresAt, serverTime }`.
 
 The 5 minute TTL bounds the whole request. Rotation (default 30 s) bounds how
-long any displayed code remains current; the grace window (default 60 s) keeps
-the previous code valid for an approver who was typing when the client polled.
+long any displayed code remains current; the grace window (default 30 s,
+effective value `min(configuredGrace, rotationSeconds)`) keeps the previous
+code valid for an approver who was typing when the client polled. A normal
+timed rotation therefore never discards a still-valid previous code; an
+explicit `refreshCode` rotation can shorten the grace window if it happens
+before the previous grace expired.
 
 ### Preview and approve
 
@@ -129,10 +136,16 @@ approver can recognise the request.
 
 ### Cancel
 
-`POST /cancel` with `{ requestToken }` cancels a pending request. Cancelling an
-already cancelled request is idempotent (`200`); an approved or consumed
-request answers `409 ALREADY_USED`; an unknown token answers `400 INVALID_CODE`.
-Cancellation does not issue any session.
+`POST /cancel` with `{ requestToken }` cancels a pending request. A consumed
+request answers `409 ALREADY_USED`. Past its TTL (`now >= expiresAt`) a
+cancelled, pending or approved request answers
+`200 { status: "expired", expiresAt, serverTime }`; a pending or approved row
+is marked `expired` and audited as `login_code_failed` with reason `expired`
+(the failure audit is emitted only when the row transitions from pending or
+approved). While unexpired, cancelling an already cancelled request is
+idempotent (`200`), an approved request answers `409 ALREADY_USED`, any other
+non-pending status answers `400 INVALID_CODE` and an unknown token answers
+`400 INVALID_CODE`. Cancellation does not issue any session.
 
 ## Configuration
 
@@ -144,7 +157,7 @@ fall back to the default and numeric values are clamped.
 | `enabled` | `LOGIN_CODE_ENABLED` | `false` | Opt-in; `false` answers `503` on mutating routes |
 | `ttlSeconds` | `LOGIN_CODE_TTL_SECONDS` | `300` | Clamped 30–3600 |
 | `rotationSeconds` | `LOGIN_CODE_ROTATION_SECONDS` | `30` | Clamped 5–300 (5 s minimum rotation interval) |
-| `graceSeconds` | `LOGIN_CODE_GRACE_SECONDS` | `60` | Clamped 0–600; previous code validity |
+| `graceSeconds` | `LOGIN_CODE_GRACE_SECONDS` | `30` | Clamped 0–600, then clamped to `rotationSeconds`; effective previous code validity `min(grace, rotation)` |
 | `pollIntervalMs` | `LOGIN_CODE_POLL_INTERVAL_MS` | `2000` | Client hint; clamped 250–60000 |
 | `maxAttempts` | `LOGIN_CODE_MAX_ATTEMPTS` | `5` | Per request; clamped 1–100 |
 | `maxPending` | `LOGIN_CODE_MAX_PENDING` | `100` | Global pending cap; clamped 1–1000000 |
@@ -154,10 +167,14 @@ fall back to the default and numeric values are clamped.
 | `rateLimitWindowSeconds` | `AUTH_RATE_LIMIT_WINDOW_SECONDS` | `60` | Shared with the auth routes |
 | `approveRequiresPassword` | `LOGIN_CODE_APPROVE_REQUIRE_PASSWORD` | `false` | Step-up password on approve |
 
-The HMAC key is the deployment JWT key by default (`AuthGetJwtKey()`). An empty
-key makes the feature unavailable (`503`) instead of crashing at boot. Rotating
-the key invalidates outstanding codes (their hashes no longer match), which is
-an acceptable consequence of a signing-key rotation.
+The HMAC key is the deployment JWT key by default (`AuthGetJwtKey()`). A
+resolved non-empty key is cached for the process lifetime. An empty or failed
+resolution makes the feature unavailable (`503`) instead of crashing at boot
+and is not cached: the in-flight promise is cleared so later requests retry,
+allowing recovery from a transient failure. Rotating the key invalidates
+outstanding codes (their hashes no longer match), and a process that already
+cached the previous key keeps using it until restart — an acceptable
+consequence of a signing-key rotation.
 
 ## Database schema
 
@@ -187,19 +204,23 @@ CREATE TABLE IF NOT EXISTS "users_login_codes" (
 CREATE UNIQUE INDEX IF NOT EXISTS "users_login_codes_code_hash" ON "users_login_codes" ("codeHash");
 CREATE INDEX IF NOT EXISTS "users_login_codes_status_expires" ON "users_login_codes" ("status", "expiresAt");
 CREATE INDEX IF NOT EXISTS "users_login_codes_previous_code_hash" ON "users_login_codes" ("previousCodeHash") WHERE "previousCodeHash" IS NOT NULL;
+CREATE INDEX IF NOT EXISTS "users_login_codes_created_at" ON "users_login_codes" ("createdAt");
 ```
 
 The partial index on `"previousCodeHash"` covers the rotation-grace lookup
 (`codeHash = ? OR previousCodeHash = ?` on poll and the redemption update), so
-neither branch of the `OR` falls back to a table scan.
+neither branch of the `OR` falls back to a table scan. The `"createdAt"` index
+covers the bounded lazy cleanup delete (`WHERE "createdAt" < ? ORDER BY
+"createdAt" ASC LIMIT ?`).
 
-**Migration for existing deployments**: tables created before this index existed
-only need the index statement as the next `init-NNNN.sql`. It is additive and
-idempotent (`CREATE INDEX IF NOT EXISTS`), safe to re-run, and needs no data
-backfill:
+**Migration for existing deployments**: tables created before these indexes
+existed only need the index statements as the next `init-NNNN.sql`. They are
+additive and idempotent (`CREATE INDEX IF NOT EXISTS`), safe to re-run, and
+need no data backfill:
 
 ```sql
 CREATE INDEX IF NOT EXISTS "users_login_codes_previous_code_hash" ON "users_login_codes" ("previousCodeHash") WHERE "previousCodeHash" IS NOT NULL;
+CREATE INDEX IF NOT EXISTS "users_login_codes_created_at" ON "users_login_codes" ("createdAt");
 ```
 
 All timestamps are ISO-8601 UTC `TEXT`, so lexicographic order is chronological.
@@ -287,7 +308,8 @@ registerLoginCodesStoreConformance(
 ```
 
 The suite covers availability, round-trips, duplicate token/code conflicts, the
-pending cap (sequential and concurrent), current/previous code lookup, rotation
+pending cap (sequential, concurrent and the rule that an expired pending row
+does not count toward the cap), current/previous code lookup, rotation
 compare-and-set, first-approval-wins (sequential and concurrent), grace expiry,
 single-use redemption (sequential and concurrent), cancel, attempt caps
 (sequential and concurrent), `markExpired`/`markFailed`, bounded cleanup and the
@@ -300,16 +322,19 @@ Implementation requirements:
 
 - every mutation is a single SQL statement (conditional update/insert) or an
   equivalent atomic operation — no read-modify-write in application code;
-- `create` enforces the global pending cap atomically (the reference store
-  wraps the conditional insert in an advisory lock on Postgres) and reports
-  `pending_cap` or `conflict`;
+- `create` enforces the global pending cap atomically, counting only live
+  pending rows (`status = 'pending'` and `expiresAt > now`, using the optional
+  `now` field falling back to `createdAt`); the reference store wraps the
+  conditional insert in an advisory lock on Postgres. It reports `pending_cap`
+  or `conflict`;
 - `approve` is a compare-and-set that accepts the current hash or the previous
   hash while `previousCodeExpiresAt > now` and wins only once;
 - `consume` transitions `approved → consumed` and returns the row (or `null`);
 - `recordAttempt` increments only while `attempts < maxAttempts`;
 - `cleanup` deletes at most `limit` rows older than `olderThan`;
-- `available()` is a cheap probe that caches only a definitive missing-table
-  result;
+- `available()` is a cheap probe that may cache a successful result and a
+  definitive missing-table result per store instance, while leaving other probe
+  errors uncached;
 - timestamps follow the existing row format (ISO-8601 UTC).
 
 ## Client guidance
@@ -360,8 +385,9 @@ it does not bypass password policy, role, scope or revocation checks.
   `@fastify/rate-limit` store so N replicas do not grant N times the limit.
   The pending cap, attempt cap, rotation and redemption remain strict because
   they are enforced in SQL.
-- Lazy cleanup runs on create in every replica with a bounded delete; two
-  replicas may run it concurrently, which is safe.
+- Lazy cleanup runs on create in every replica with a bounded delete, throttled
+  to once per 60 s per route instance; two replicas may run it concurrently,
+  which is safe and correctness does not depend on the throttle.
 - Codes created on one replica are redeemable on any replica: there is no
   sticky session requirement.
 

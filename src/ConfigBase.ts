@@ -262,8 +262,8 @@ export abstract class ConfigBase implements ConfigCommonInterface {
   public LOGIN_CODE_TTL_SECONDS = 300;
   /** Login-code rotation interval in seconds (minimum 5). */
   public LOGIN_CODE_ROTATION_SECONDS = 30;
-  /** Grace period of a rotated-out login code in seconds. */
-  public LOGIN_CODE_GRACE_SECONDS = 60;
+  /** Grace period of a rotated-out login code in seconds (clamped to the rotation interval). */
+  public LOGIN_CODE_GRACE_SECONDS = 30;
   /** Client poll interval hint for login codes, in milliseconds. */
   public LOGIN_CODE_POLL_INTERVAL_MS = 2000;
   /** Attempts allowed per login-code request. */
