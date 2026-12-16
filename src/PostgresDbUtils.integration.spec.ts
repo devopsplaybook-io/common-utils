@@ -121,6 +121,23 @@ async function appliedVersions(): Promise<number[]> {
   return rows.map((row) => Number(row.version));
 }
 
+/** Query directly, outside the facade pool (e.g. after a failed init). */
+async function directQuery(sql: string): Promise<any[]> {
+  const pool = new Pool({
+    host: container.getHost(),
+    port: container.getPort(),
+    user: container.getUsername(),
+    password: container.getPassword(),
+    database: container.getDatabase(),
+  });
+  try {
+    const result = await pool.query(sql);
+    return result.rows;
+  } finally {
+    await pool.end();
+  }
+}
+
 async function endCurrentPool(): Promise<void> {
   let currentPool: Pool | undefined;
   try {
@@ -204,13 +221,18 @@ describeWithDocker("PostgresDbUtils integration (real PostgreSQL)", () => {
       PostgresDbUtilsInit(undefined as never, makeConfig(), sqlDir),
     ).rejects.toThrow("missing_table");
 
-    expect(await appliedVersions()).toEqual([1]);
-    const rolledBack = await PostgresDbUtilsQuerySQL(
-      undefined,
+    // The failed init leaves no pool bound to the facade.
+    expect(() => PostgresDbUtilsGetPool()).toThrow(
+      "Postgres pool not initialized; call PostgresDbUtilsInit first",
+    );
+    const applied = await directQuery(
+      "SELECT version FROM applied_log ORDER BY version",
+    );
+    expect(applied.map((row) => Number(row.version))).toEqual([1]);
+    const rolledBack = await directQuery(
       "SELECT to_regclass('public.rolled_back') AS table_name",
     );
     expect(rolledBack[0].table_name).toBeNull();
-    await endCurrentPool();
 
     // Fix the migration and boot again: the version is recorded exactly once.
     writeMigration(
