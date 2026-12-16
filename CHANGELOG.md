@@ -4,6 +4,49 @@ All notable changes to `@devopsplaybook.io/common-utils` are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
 and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.20.0] - 2026-12-16
+
+### Fixed
+
+- **Login-with-code pending cap counts only live rows**: the conditional insert
+  now counts `status = 'pending' AND "expiresAt" > now`, so an expired pending
+  row cannot block new requests for the 24 h retention window. `create` accepts
+  an optional `now` field (falling back to `createdAt`).
+- **Login-with-code cancel honours request expiry**: `POST /cancel` checks the
+  request TTL before status branching, marks expired pending/approved rows as
+  `expired`, audits `login_code_failed` with reason `expired` and returns
+  `200 { status: "expired", expiresAt, serverTime }`. Consumed requests still
+  answer `409 ALREADY_USED` and cancelled requests stay idempotent while
+  unexpired.
+- **Login-with-code HMAC key resolution retries**: a non-empty resolved key is
+  cached for the process lifetime; empty or failed resolutions clear the
+  in-flight promise so later requests retry instead of returning 503 forever.
+  Concurrent requests still share one resolution attempt.
+- **Login-with-code availability probe caches positive results**: the reference
+  store and route plugin cache a successful availability check per instance
+  while keeping the missing-table negative cache and leaving transient probe
+  errors uncached.
+- **Grace period no longer exceeds the rotation interval**: default
+  `LOGIN_CODE_GRACE_SECONDS` is now `30` (was `60`), and the effective grace is
+  clamped to `min(grace, rotationSeconds)` in config resolution, route options
+  and the rotation helper, matching the single previous-code slot.
+
+### Changed
+
+- **Login-with-code cleanup index and throttle**: added the
+  `users_login_codes_created_at` index on `"createdAt"` to the DDL/migration
+  snippets for the bounded lazy cleanup delete, and throttled lazy cleanup to
+  once per 60 s per route instance.
+- **Login-with-code store conformance kit**: added a conformance check that an
+  expired pending row does not count toward the pending cap and included `now`
+  in the default create input.
+
+### Documentation
+
+- Updated `docs/login-with-code.md` and `README.md` for the live pending cap,
+  cancel expiry semantics, key/availability caching, grace clamp, new index and
+  existing-deployment migration snippets.
+
 ## [2.19.0] - 2026-12-15
 
 ### Changed

@@ -107,6 +107,11 @@ export interface LoginCodeCreateInput {
   expiresAt: string;
   requestUserAgent: string | null;
   maxPending: number;
+  /**
+   * Effective time for the live-pending cap predicate (ISO-8601). Defaults to
+   * `createdAt` when omitted.
+   */
+  now?: string;
 }
 
 export type LoginCodeCreateResult =
@@ -164,12 +169,16 @@ export interface LoginCodeCleanupInput {
  */
 export interface LoginCodesStore {
   /**
-   * Cheap probe of the backing table. A definitive "missing table" result is
-   * cached per store instance so the routes can answer `available:false`
-   * without crashing at boot.
+   * Cheap probe of the backing table. A successful result and a definitive
+   * "missing table" result are cached per store instance so the routes can
+   * answer `available:false` without crashing at boot.
    */
   available(context?: Span): Promise<boolean>;
-  /** Atomic conditional insert enforcing the global pending cap. */
+  /**
+   * Atomic conditional insert enforcing the global pending cap. Only live
+   * pending rows (`status = 'pending'` and `expiresAt > now`) count toward the
+   * cap.
+   */
   create(
     input: LoginCodeCreateInput,
     context?: Span,
@@ -256,7 +265,7 @@ export const LOGIN_CODES_DEFAULT_SETTINGS: Readonly<LoginCodesSettings> =
     enabled: false,
     ttlSeconds: 300,
     rotationSeconds: 30,
-    graceSeconds: 60,
+    graceSeconds: 30,
     pollIntervalMs: 2000,
     maxAttempts: 5,
     maxPending: 100,
@@ -330,16 +339,21 @@ export function LoginCodesGetRotationSeconds(
   );
 }
 
-/** Grace period of a rotated-out code in seconds (default 60). */
+/**
+ * Grace period of a rotated-out code in seconds (default 30). The value is
+ * clamped to the code rotation interval so a timed rotation never discards a
+ * still-valid previous code.
+ */
 export function LoginCodesGetGraceSeconds(
   config: LoginCodesConfig = {},
 ): number {
-  return toInteger(
+  const graceSeconds = toInteger(
     config.LOGIN_CODE_GRACE_SECONDS,
     LOGIN_CODES_DEFAULT_SETTINGS.graceSeconds,
     0,
     600,
   );
+  return Math.min(graceSeconds, LoginCodesGetRotationSeconds(config));
 }
 
 /** Client poll interval hint in milliseconds (default 2000). */

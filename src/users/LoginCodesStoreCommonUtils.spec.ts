@@ -3,6 +3,7 @@ import * as os from "os";
 import * as path from "path";
 import { StandardLogger, StandardTracer } from "@devopsplaybook.io/otel-utils";
 import {
+  DbUtilsExecSQL,
   DbUtilsGetDatabase,
   DbUtilsInit,
   DbUtilsQuerySQL,
@@ -95,6 +96,9 @@ describe("createLoginCodesStoreCommonUtils", () => {
     expect(LOGIN_CODES_DDL_SQLITE).toContain(
       'ON "users_login_codes" ("previousCodeHash") WHERE "previousCodeHash" IS NOT NULL',
     );
+    expect(LOGIN_CODES_DDL_SQLITE).toContain(
+      'CREATE INDEX IF NOT EXISTS "users_login_codes_created_at" ON "users_login_codes" ("createdAt")',
+    );
   });
 
   it("creates the previousCodeHash partial index after schema init", async () => {
@@ -106,9 +110,31 @@ describe("createLoginCodesStoreCommonUtils", () => {
     expect(rows).toHaveLength(1);
   });
 
+  it("creates the createdAt index after schema init", async () => {
+    const rows = await DbUtilsQuerySQL(
+      undefined,
+      "SELECT name FROM sqlite_master WHERE type = 'index' AND name = ?",
+      ["users_login_codes_created_at"],
+    );
+    expect(rows).toHaveLength(1);
+  });
+
   it("reports availability for the migrated table", async () => {
     const store = createLoginCodesStoreCommonUtils();
     await expect(store.available()).resolves.toBe(true);
+  });
+
+  it("caches a positive availability probe per store instance", async () => {
+    const store = createLoginCodesStoreCommonUtils();
+    await expect(store.available()).resolves.toBe(true);
+    await DbUtilsExecSQL(
+      undefined,
+      'DROP TABLE "users_login_codes"',
+      [],
+    );
+    await expect(store.available()).resolves.toBe(true);
+    const fresh = createLoginCodesStoreCommonUtils();
+    await expect(fresh.available()).resolves.toBe(false);
   });
 
   it("returns null for unknown hashes and zero cleanup rows", async () => {

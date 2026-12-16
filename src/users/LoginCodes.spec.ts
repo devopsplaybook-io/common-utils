@@ -165,7 +165,7 @@ describe("LoginCodes core", () => {
         enabled: false,
         ttlSeconds: 300,
         rotationSeconds: 30,
-        graceSeconds: 60,
+        graceSeconds: 30,
         pollIntervalMs: 2000,
         maxAttempts: 5,
         maxPending: 100,
@@ -198,7 +198,7 @@ describe("LoginCodes core", () => {
       expect(LoginCodesGetEnabled(config)).toBe(true);
       expect(LoginCodesGetTtlSeconds(config)).toBe(120);
       expect(LoginCodesGetRotationSeconds(config)).toBe(10);
-      expect(LoginCodesGetGraceSeconds(config)).toBe(15);
+      expect(LoginCodesGetGraceSeconds(config)).toBe(10);
       expect(LoginCodesGetPollIntervalMs(config)).toBe(1000);
       expect(LoginCodesGetMaxAttempts(config)).toBe(3);
       expect(LoginCodesGetMaxPending(config)).toBe(7);
@@ -207,6 +207,28 @@ describe("LoginCodes core", () => {
       expect(LoginCodesGetRateLimitApproveMax(config)).toBe(4);
       expect(LoginCodesGetRateLimitWindowSeconds(config)).toBe(30);
       expect(LoginCodesGetApproveRequiresPassword(config)).toBe(true);
+    });
+
+    it("clamps grace to the rotation interval and allows zero", () => {
+      expect(
+        LoginCodesGetGraceSeconds({
+          LOGIN_CODE_ROTATION_SECONDS: 30,
+          LOGIN_CODE_GRACE_SECONDS: 60,
+        }),
+      ).toBe(30);
+      expect(
+        LoginCodesGetGraceSeconds({
+          LOGIN_CODE_ROTATION_SECONDS: 10,
+          LOGIN_CODE_GRACE_SECONDS: 4,
+        }),
+      ).toBe(4);
+      expect(LoginCodesGetGraceSeconds({ LOGIN_CODE_GRACE_SECONDS: 0 })).toBe(0);
+      expect(
+        LoginCodesGetGraceSeconds({
+          LOGIN_CODE_ROTATION_SECONDS: 10,
+          LOGIN_CODE_GRACE_SECONDS: "not-a-number",
+        }),
+      ).toBe(10);
     });
 
     it("clamps pathological values and falls back on invalid input", () => {

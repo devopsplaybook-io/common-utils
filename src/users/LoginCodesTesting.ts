@@ -79,6 +79,7 @@ function makeInput(
     expiresAt: iso(300_000),
     requestUserAgent: "conformance-suite",
     maxPending: 1_000_000,
+    now: iso(0),
     ...overrides,
   };
 }
@@ -185,6 +186,24 @@ const CHECKS: ConformanceCheck[] = [
         result.ok === false && result.reason === "pending_cap",
         `expected pending_cap, got ${JSON.stringify(result)}`,
       );
+    },
+  },
+  {
+    name: "an expired pending row does not count toward the pending cap",
+    async run(store) {
+      await reset(store);
+      const expired = makeInput(nextKey("cap-expired"), {
+        createdAt: iso(0),
+        expiresAt: iso(-1_000),
+        now: iso(0),
+      });
+      await createOk(store, expired);
+      const live = makeInput(nextKey("cap-live"), {
+        createdAt: iso(0),
+        now: iso(0),
+        maxPending: 1,
+      });
+      await createOk(store, live);
     },
   },
   {

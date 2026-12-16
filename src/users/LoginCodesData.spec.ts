@@ -289,10 +289,24 @@ describe("LoginCodesData", () => {
       expect(result.record.codeExpiresAt).toBe(
         LoginCodeIso(BASE_MS + 30_000 + 30_000),
       );
+      // Grace is capped at the rotation interval (30 s).
       expect(result.record.previousCodeExpiresAt).toBe(
-        LoginCodeIso(BASE_MS + 30_000 + 60_000),
+        LoginCodeIso(BASE_MS + 30_000 + 30_000),
       );
       expect(rotate).toHaveBeenCalledTimes(1);
+    });
+
+    it("honours a grace shorter than the rotation interval", async () => {
+      const record = makeRecord();
+      const { store } = makeStore();
+      const result = await LoginCodeRotateIfDue(store, {
+        ...args,
+        graceSeconds: 10,
+        record,
+      });
+      expect(result.record.previousCodeExpiresAt).toBe(
+        LoginCodeIso(BASE_MS + 30_000 + 10_000),
+      );
     });
 
     it("re-reads the row when it loses the compare-and-set race", async () => {

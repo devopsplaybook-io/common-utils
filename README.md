@@ -141,7 +141,7 @@ await config.reload();
 | `LOGIN_CODE_ENABLED`                              | `false` (opt-in)                     | No                                  |
 | `LOGIN_CODE_TTL_SECONDS`                          | `300` (clamped to 30-3600)           | No                                  |
 | `LOGIN_CODE_ROTATION_SECONDS`                     | `30` (clamped to 5-300)              | No                                  |
-| `LOGIN_CODE_GRACE_SECONDS`                        | `60` (clamped to 0-600)              | No                                  |
+| `LOGIN_CODE_GRACE_SECONDS`                        | `30` (clamped to 0-600, capped at `LOGIN_CODE_ROTATION_SECONDS`) | No |
 | `LOGIN_CODE_POLL_INTERVAL_MS`                     | `2000` (clamped to 250-60000)        | No                                  |
 | `LOGIN_CODE_MAX_ATTEMPTS`                         | `5` (clamped to 1-100)               | No                                  |
 | `LOGIN_CODE_MAX_PENDING`                          | `100` (clamped to 1-1000000)         | No                                  |
@@ -578,7 +578,7 @@ The limiter is registered lazily by `UsersRoutes` (`@fastify/rate-limit`, `hook:
 | ------------------- | ------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------- |
 | `users`             | `id`, `name`, `passwordEncrypted`, `role`, `scopes`                                          | Add a **case-insensitive unique index** on the name (`CREATE UNIQUE INDEX ... ON users (LOWER("name"))`): login and the create pre-check compare `LOWER("name")` as well, so that index is authoritative and duplicate names differing only by case (e.g. `"Admin"` / `"admin"`) are rejected with 400. With `JWT_REVOCATION_ENABLED` also add `"tokenVersion" INTEGER DEFAULT 0`. |
 | `users_api_tokens`  | `id`, `name`, `userId`, `tokenHash`, `dateCreated`                                           | Unique index on `tokenHash` and an index on `userId`. Optional additive migration for token expiry / last use: `"expiresAt" TEXT`, `"lastUsedAt" TEXT`. |
-| `users_login_codes` | `id`, `requestTokenHash`, `codeHash`, `previousCodeHash`, `codeExpiresAt`, `previousCodeExpiresAt`, `status`, `createdAt`, `updatedAt`, `expiresAt`, `approvedAt`, `approvedByUserId`, `consumedAt`, `attempts`, `requestUserAgent` | Only when the login-with-code feature is used. `requestTokenHash` is `UNIQUE`; a unique index on `codeHash`, an index on `(status, expiresAt)` and a partial index on `previousCodeHash` (`WHERE "previousCodeHash" IS NOT NULL`, for the rotation-grace lookup) are created by the same migration. No foreign key on `approvedByUserId` (deleting a user must neither cascade nor block; redemption fails closed). |
+| `users_login_codes` | `id`, `requestTokenHash`, `codeHash`, `previousCodeHash`, `codeExpiresAt`, `previousCodeExpiresAt`, `status`, `createdAt`, `updatedAt`, `expiresAt`, `approvedAt`, `approvedByUserId`, `consumedAt`, `attempts`, `requestUserAgent` | Only when the login-with-code feature is used. `requestTokenHash` is `UNIQUE`; a unique index on `codeHash`, an index on `(status, expiresAt)`, a partial index on `previousCodeHash` (`WHERE "previousCodeHash" IS NOT NULL`, for the rotation-grace lookup) and an index on `createdAt` (for lazy cleanup) are created by the same migration. No foreign key on `approvedByUserId` (deleting a user must neither cascade nor block; redemption fails closed). |
 | `metadata`          | created by `init-0000.sql`                                                                   | Stores the JWT key and the applied migration versions.                                                                             |
 
 SQL is written SQLite-first; the `DbUtils` facade converts placeholders for Postgres.
@@ -634,9 +634,9 @@ await fastify.register(LoginCodesRoutes, {
 | `POST` | `/poll` | request token in body, per-token limit | `pending` (with a new `code` only after a rotation), `approved` (`token` + `user`), or `expired`/`cancelled`/`failed` |
 | `POST` | `/preview` | interactive session | Device label, raw user agent, request timestamps; consumes one attempt |
 | `POST` | `/approve` | interactive session | `{ approved: true }`; API tokens are rejected with 403 `Session Token Required` |
-| `POST` | `/cancel` | request token in body | Idempotent cancellation while pending; approved/consumed requests answer 409 `ALREADY_USED` |
+| `POST` | `/cancel` | request token in body | Idempotent cancellation while pending; expired requests answer `200 { status: "expired" }`; approved/consumed requests answer 409 `ALREADY_USED` |
 
-Requests live `LOGIN_CODE_TTL_SECONDS` (default 300 s). While pending, `/poll` lazily rotates the code every `LOGIN_CODE_ROTATION_SECONDS` (default 30, minimum 5) and returns the new plaintext code in that response; the previous hash stays valid for `LOGIN_CODE_GRACE_SECONDS` (default 60) so in-flight typing is not punished. `refreshCode: true` forces a rotation (after the 5 s minimum) to recover a lost code. Redemption is a single atomic `approved → consumed` update, the approver is re-read live, and every mutation is a compare-and-set SQL statement, so the state machine is safe across replicas. Expiry and failure transitions happen lazily on `/poll`; there is no scheduler and no in-memory state. Every response sends `Cache-Control: no-store`, `Pragma: no-cache` and `Vary: Authorization`.
+Requests live `LOGIN_CODE_TTL_SECONDS` (default 300 s). While pending, `/poll` lazily rotates the code every `LOGIN_CODE_ROTATION_SECONDS` (default 30, minimum 5) and returns the new plaintext code in that response; the previous hash stays valid for `LOGIN_CODE_GRACE_SECONDS` (default 30) so in-flight typing is not punished, clamped to `min(grace, rotation)` so a timed rotation never discards a still-valid previous code. `refreshCode: true` forces a rotation (after the 5 s minimum) to recover a lost code. The global pending cap counts only live pending rows (`status = 'pending'` and `expiresAt > now`), so expired rows never block new requests; lazy cleanup deletes old rows in bounded batches, throttled to once per 60 s per route instance. Redemption is a single atomic `approved → consumed` update, the approver is re-read live, and every mutation is a compare-and-set SQL statement, so the state machine is safe across replicas. Expiry and failure transitions happen lazily on `/poll` and `/cancel`; there is no scheduler and no in-memory state. A resolved non-empty HMAC key is cached for the process lifetime, while an empty or failed resolution is retried on later requests; a successful availability probe is cached per route instance and negative probes are retried, with the store keeping only a missing-table cache. Every response sends `Cache-Control: no-store`, `Pragma: no-cache` and `Vary: Authorization`.
 
 Exceeding an attempt/creation limit answers `429 { error: "Too Many Requests", code: "RATE_LIMITED" }` with a `Retry-After` header; the rate limiters are per IP for create/preview/approve/cancel and per request-token hash for poll (`0` disables one). As with `UsersRoutes`, limits are per process unless a shared `@fastify/rate-limit` store is injected; when the host already registered `@fastify/rate-limit`, pass the store to the host registration instead (supplying one to the plugin throws at startup).
 
@@ -665,12 +665,14 @@ CREATE TABLE IF NOT EXISTS "users_login_codes" (
 CREATE UNIQUE INDEX IF NOT EXISTS "users_login_codes_code_hash" ON "users_login_codes" ("codeHash");
 CREATE INDEX IF NOT EXISTS "users_login_codes_status_expires" ON "users_login_codes" ("status", "expiresAt");
 CREATE INDEX IF NOT EXISTS "users_login_codes_previous_code_hash" ON "users_login_codes" ("previousCodeHash") WHERE "previousCodeHash" IS NOT NULL;
+CREATE INDEX IF NOT EXISTS "users_login_codes_created_at" ON "users_login_codes" ("createdAt");
 ```
 
-**Existing deployments** created the table before the `previousCodeHash` index existed; apply only the index statement as the next `init-NNNN.sql` migration. It is additive and idempotent (`CREATE INDEX IF NOT EXISTS`), so re-running schema init is safe, and it needs no data backfill:
+**Existing deployments** created the table before the `previousCodeHash` and `createdAt` indexes existed; apply the index statements as the next `init-NNNN.sql` migration. They are additive and idempotent (`CREATE INDEX IF NOT EXISTS`), so re-running schema init is safe, and they need no data backfill:
 
 ```sql
 CREATE INDEX IF NOT EXISTS "users_login_codes_previous_code_hash" ON "users_login_codes" ("previousCodeHash") WHERE "previousCodeHash" IS NOT NULL;
+CREATE INDEX IF NOT EXISTS "users_login_codes_created_at" ON "users_login_codes" ("createdAt");
 ```
 
 Custom-auth applications that implement the `LoginCodesStore` seam should run the conformance suite in their CI (each test builds its own store, so the backing table must be empty):

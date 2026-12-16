@@ -92,7 +92,7 @@ async function createApp(
     enabled: true,
     ttlSeconds: 300,
     rotationSeconds: 30,
-    graceSeconds: 60,
+    graceSeconds: 30,
     pollIntervalMs: 2000,
     maxAttempts: 5,
     maxPending: 100,
@@ -216,7 +216,7 @@ describe("LoginCodesRoutes", () => {
         available: true,
         codeLength: 8,
         rotationSeconds: 30,
-        graceSeconds: 60,
+        graceSeconds: 30,
         ttlSeconds: 300,
         pollIntervalMs: 2000,
         approveRequiresPassword: false,
@@ -269,6 +269,100 @@ describe("LoginCodesRoutes", () => {
 
       const created = await app.inject({ method: "POST", url: `${PREFIX}/` });
       expect(created.statusCode).toBe(503);
+    });
+  });
+
+  describe("hash key resolution", () => {
+    it("retries after an empty or failed key resolution and caches the resolved key", async () => {
+      await app!.close();
+      let attempt = 0;
+      const hashKey = jest.fn(async () => {
+        attempt += 1;
+        if (attempt === 1) {
+          return "";
+        }
+        if (attempt === 2) {
+          throw new Error("key store unavailable");
+        }
+        return "key-ok";
+      });
+      app = await createApp({ hashKey });
+      let capabilities = await app.inject({
+        method: "GET",
+        url: `${PREFIX}/capabilities`,
+      });
+      expect(capabilities.json().available).toBe(false);
+      capabilities = await app.inject({
+        method: "GET",
+        url: `${PREFIX}/capabilities`,
+      });
+      expect(capabilities.json().available).toBe(false);
+      capabilities = await app.inject({
+        method: "GET",
+        url: `${PREFIX}/capabilities`,
+      });
+      expect(capabilities.json().available).toBe(true);
+
+      const created = await app.inject({ method: "POST", url: `${PREFIX}/` });
+      expect(created.statusCode).toBe(201);
+      expect(hashKey).toHaveBeenCalledTimes(3);
+    });
+
+    it("shares one in-flight resolution attempt between concurrent requests", async () => {
+      await app!.close();
+      let release: ((key: string) => void) | undefined;
+      const hashKey = jest.fn(
+        () =>
+          new Promise<string>((resolve) => {
+            release = resolve;
+          }),
+      );
+      app = await createApp({ hashKey });
+      const first = app.inject({
+        method: "GET",
+        url: `${PREFIX}/capabilities`,
+      });
+      const second = app.inject({
+        method: "GET",
+        url: `${PREFIX}/capabilities`,
+      });
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(hashKey).toHaveBeenCalledTimes(1);
+      release!("shared-key");
+      const [firstResponse, secondResponse] = await Promise.all([first, second]);
+      expect(firstResponse.json().available).toBe(true);
+      expect(secondResponse.json().available).toBe(true);
+      expect(hashKey).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  describe("store availability", () => {
+    it("probes store availability once after a successful check", async () => {
+      await app!.close();
+      const inner = createLoginCodesStoreCommonUtils();
+      const available = jest.fn(() => inner.available());
+      const store = { ...inner, available } as typeof inner;
+      app = await createApp({ store });
+      for (let index = 0; index < 2; index += 1) {
+        const capabilities = await app.inject({
+          method: "GET",
+          url: `${PREFIX}/capabilities`,
+        });
+        expect(capabilities.json().available).toBe(true);
+      }
+      for (let index = 0; index < 2; index += 1) {
+        const created = await app.inject({
+          method: "POST",
+          url: `${PREFIX}/`,
+        });
+        expect(created.statusCode).toBe(201);
+      }
+      await app.inject({
+        method: "POST",
+        url: `${PREFIX}/poll`,
+        payload: { requestToken: "unknown" },
+      });
+      expect(available).toHaveBeenCalledTimes(1);
     });
   });
 
@@ -325,6 +419,33 @@ describe("LoginCodesRoutes", () => {
       expect(throttled.json().code).toBe("RATE_LIMITED");
       expect(throttled.json().error).toBe("Too Many Requests");
     });
+
+    it("does not count expired pending rows toward the pending cap", async () => {
+      await app!.close();
+      app = await createApp({ maxPending: 1 });
+      await createRequest(app);
+      currentNow += 300_000;
+      const second = await app.inject({ method: "POST", url: `${PREFIX}/` });
+      expect(second.statusCode).toBe(201);
+    });
+
+    it("throttles lazy cleanup to once per interval", async () => {
+      await app!.close();
+      const inner = createLoginCodesStoreCommonUtils();
+      const cleanup = jest.fn(
+        (input: { olderThan: string; limit: number }) => inner.cleanup(input),
+      );
+      const store = { ...inner, cleanup } as typeof inner;
+      app = await createApp({ store });
+      await createRequest(app);
+      expect(cleanup).toHaveBeenCalledTimes(1);
+      currentNow += 30_000;
+      await createRequest(app);
+      expect(cleanup).toHaveBeenCalledTimes(1);
+      currentNow += 30_001;
+      await createRequest(app);
+      expect(cleanup).toHaveBeenCalledTimes(2);
+    });
   });
 
   describe("poll", () => {
@@ -367,6 +488,33 @@ describe("LoginCodesRoutes", () => {
 
       const stillCurrent = await preview(app!, rotated.code as string);
       expect(stillCurrent._statusCode).toBe(200);
+    });
+
+    it("clamps configured grace to the rotation interval", async () => {
+      await app!.close();
+      app = await createApp({ rotationSeconds: 10, graceSeconds: 60 });
+      const capabilities = await app.inject({
+        method: "GET",
+        url: `${PREFIX}/capabilities`,
+      });
+      expect(capabilities.json().rotationSeconds).toBe(10);
+      expect(capabilities.json().graceSeconds).toBe(10);
+
+      const created = await createRequest(app);
+      expect(created.codeExpiresAt).toBe(
+        new Date(BASE_MS + 10_000).toISOString(),
+      );
+      currentNow += 10_000;
+      const rotated = await poll(app, created.requestToken as string);
+      expect(rotated.code).toHaveLength(8);
+      currentNow = BASE_MS + 19_999;
+      expect((await preview(app, created.code as string))._statusCode).toBe(
+        200,
+      );
+      currentNow = BASE_MS + 20_000;
+      expect((await preview(app, created.code as string))._statusCode).toBe(
+        400,
+      );
     });
 
     it("honours refreshCode only after the minimum rotation interval", async () => {
@@ -622,6 +770,69 @@ describe("LoginCodesRoutes", () => {
       await poll(app!, created.requestToken as string);
       const consumedCancel = await cancel(app!, created.requestToken as string);
       expect(consumedCancel._statusCode).toBe(409);
+    });
+
+    it("expires a pending request past its TTL instead of cancelling it", async () => {
+      const created = await createRequest(app!);
+      currentNow += 300_000;
+      const response = await cancel(app!, created.requestToken as string);
+      expect(response._statusCode).toBe(200);
+      expect(response.status).toBe("expired");
+      expect(response.expiresAt).toBe(created.expiresAt);
+      expect(response.serverTime).toBe(new Date(currentNow).toISOString());
+      expect(
+        events.filter((event) => event.type === "login_code_cancelled"),
+      ).toHaveLength(0);
+      expect(
+        events.find(
+          (event) =>
+            event.type === "login_code_failed" && event.reason === "expired",
+        ),
+      ).toBeDefined();
+
+      const store = createLoginCodesStoreCommonUtils();
+      const row = await store.getByRequestTokenHash(
+        LoginCodeHashRequestToken(created.requestToken as string),
+      );
+      expect(row!.status).toBe("expired");
+    });
+
+    it("expires an approved request past its TTL instead of cancelling it", async () => {
+      const created = await createRequest(app!);
+      expect((await approve(app!, created.code as string))._statusCode).toBe(
+        200,
+      );
+      events = [];
+      currentNow += 300_000;
+      const response = await cancel(app!, created.requestToken as string);
+      expect(response._statusCode).toBe(200);
+      expect(response.status).toBe("expired");
+      expect(response.expiresAt).toBe(created.expiresAt);
+      expect(
+        events.find(
+          (event) =>
+            event.type === "login_code_failed" && event.reason === "expired",
+        ),
+      ).toBeDefined();
+      expect(
+        events.filter((event) => event.type === "login_code_cancelled"),
+      ).toHaveLength(0);
+
+      const store = createLoginCodesStoreCommonUtils();
+      const row = await store.getByRequestTokenHash(
+        LoginCodeHashRequestToken(created.requestToken as string),
+      );
+      expect(row!.status).toBe("expired");
+    });
+
+    it("still answers 409 for a consumed request after its TTL", async () => {
+      const created = await createRequest(app!);
+      await approve(app!, created.code as string);
+      await poll(app!, created.requestToken as string);
+      currentNow += 300_000;
+      const response = await cancel(app!, created.requestToken as string);
+      expect(response._statusCode).toBe(409);
+      expect(response.code).toBe("ALREADY_USED");
     });
 
     it("rejects unknown tokens and malformed bodies", async () => {

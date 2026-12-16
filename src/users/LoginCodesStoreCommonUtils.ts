@@ -54,7 +54,8 @@ export const LOGIN_CODES_DDL_SQLITE = `CREATE TABLE IF NOT EXISTS "users_login_c
 );
 CREATE UNIQUE INDEX IF NOT EXISTS "users_login_codes_code_hash" ON "users_login_codes" ("codeHash");
 CREATE INDEX IF NOT EXISTS "users_login_codes_status_expires" ON "users_login_codes" ("status", "expiresAt");
-CREATE INDEX IF NOT EXISTS "users_login_codes_previous_code_hash" ON "users_login_codes" ("previousCodeHash") WHERE "previousCodeHash" IS NOT NULL;`;
+CREATE INDEX IF NOT EXISTS "users_login_codes_previous_code_hash" ON "users_login_codes" ("previousCodeHash") WHERE "previousCodeHash" IS NOT NULL;
+CREATE INDEX IF NOT EXISTS "users_login_codes_created_at" ON "users_login_codes" ("createdAt");`;
 
 /** Postgres DDL (textually identical to the SQLite DDL). */
 export const LOGIN_CODES_DDL_POSTGRES = LOGIN_CODES_DDL_SQLITE;
@@ -157,7 +158,7 @@ const SQL = {
   INSERT_IF_BELOW_PENDING_CAP:
     'INSERT INTO "users_login_codes" ("id", "requestTokenHash", "codeHash", "codeExpiresAt", "status", "createdAt", "updatedAt", "expiresAt", "attempts", "requestUserAgent") ' +
     `SELECT ?, ?, ?, ?, 'pending', ?, ?, ?, 0, ? ` +
-    `WHERE (SELECT COUNT(*) FROM "users_login_codes" WHERE "status" = 'pending') < ?`,
+    `WHERE (SELECT COUNT(*) FROM "users_login_codes" WHERE "status" = 'pending' AND "expiresAt" > ?) < ?`,
   ROTATE:
     'UPDATE "users_login_codes" SET "previousCodeHash" = "codeHash", "previousCodeExpiresAt" = ?, "codeHash" = ?, "codeExpiresAt" = ?, "updatedAt" = ? ' +
     `WHERE "id" = ? AND "status" = 'pending' AND "codeHash" = ?`,
@@ -190,7 +191,9 @@ const SQL = {
  * `users_login_codes` migration applied before the mutating routes are used.
  */
 export function createLoginCodesStoreCommonUtils(): LoginCodesStore {
-  // Per-instance probe cache: only a definitive missing-table result is cached.
+  // Per-instance probe cache: a successful probe and a definitive missing-table
+  // result are cached.
+  let tableAvailable = false;
   let missingTable = false;
 
   async function exec(
@@ -213,6 +216,9 @@ export function createLoginCodesStoreCommonUtils(): LoginCodesStore {
 
   return {
     async available(context?: Span): Promise<boolean> {
+      if (tableAvailable) {
+        return true;
+      }
       if (missingTable) {
         return false;
       }
@@ -222,6 +228,7 @@ export function createLoginCodesStoreCommonUtils(): LoginCodesStore {
           `SELECT "id" FROM "${LOGIN_CODES_TABLE}" LIMIT 1`,
           [],
         );
+        tableAvailable = true;
         return true;
       } catch (error) {
         if (isMissingTableError(error)) {
@@ -253,6 +260,7 @@ export function createLoginCodesStoreCommonUtils(): LoginCodesStore {
                 input.updatedAt,
                 input.expiresAt,
                 input.requestUserAgent,
+                input.now ?? input.createdAt,
                 input.maxPending,
               ],
             );

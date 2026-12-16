@@ -178,7 +178,7 @@ export async function LoginCodeRotateIfDue(
     args.nowMs + args.rotationSeconds * 1000,
   );
   const previousCodeExpiresAt = LoginCodeIso(
-    args.nowMs + args.graceSeconds * 1000,
+    args.nowMs + Math.min(args.graceSeconds, args.rotationSeconds) * 1000,
   );
   const updatedAt = LoginCodeIso(args.nowMs);
   const ok = await store.rotate(

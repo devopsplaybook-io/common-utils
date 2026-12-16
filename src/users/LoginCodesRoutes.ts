@@ -120,11 +120,13 @@ export interface LoginCodesRoutesOptions extends Partial<LoginCodesSettings> {
 
 function resolveSettings(options: LoginCodesRoutesOptions): LoginCodesSettings {
   const defaults = LoginCodesOptionsFromConfig();
+  const rotationSeconds = options.rotationSeconds ?? defaults.rotationSeconds;
+  const graceSeconds = options.graceSeconds ?? defaults.graceSeconds;
   return {
     enabled: options.enabled ?? defaults.enabled,
     ttlSeconds: options.ttlSeconds ?? defaults.ttlSeconds,
-    rotationSeconds: options.rotationSeconds ?? defaults.rotationSeconds,
-    graceSeconds: options.graceSeconds ?? defaults.graceSeconds,
+    rotationSeconds,
+    graceSeconds: Math.min(graceSeconds, rotationSeconds),
     pollIntervalMs: options.pollIntervalMs ?? defaults.pollIntervalMs,
     maxAttempts: options.maxAttempts ?? defaults.maxAttempts,
     maxPending: options.maxPending ?? defaults.maxPending,
@@ -227,6 +229,8 @@ export async function LoginCodesRoutes(
   const now = options.now ?? (() => Date.now());
   const onEvent = options.onEvent ?? defaultOnEvent;
   const windowMs = settings.rateLimitWindowSeconds * 1000;
+  const CLEANUP_INTERVAL_MS = 60_000;
+  let lastCleanupAt: number | undefined;
 
   // ---- Rate limiting (same pattern as UsersRoutes) ----
   if (!fastify.hasDecorator("rateLimit")) {
@@ -254,8 +258,14 @@ export async function LoginCodesRoutes(
   });
 
   // ---- Lazily resolved dependencies ----
+  // A non-empty resolved key is cached for the process lifetime. An empty or
+  // failed resolution clears the in-flight promise so later requests retry.
   let hashKeyPromise: Promise<string> | undefined;
+  let resolvedHashKey: string | undefined;
   async function resolveHashKey(): Promise<string> {
+    if (resolvedHashKey !== undefined) {
+      return resolvedHashKey;
+    }
     if (!hashKeyPromise) {
       hashKeyPromise = (async () => {
         if (typeof options.hashKey === "string") {
@@ -266,7 +276,16 @@ export async function LoginCodesRoutes(
         }
         const { AuthGetJwtKey } = await import("./Auth");
         return AuthGetJwtKey();
-      })().catch(() => "");
+      })()
+        .catch(() => "")
+        .then((key) => {
+          if (key !== "") {
+            resolvedHashKey = key;
+          } else {
+            hashKeyPromise = undefined;
+          }
+          return key;
+        });
     }
     return hashKeyPromise;
   }
@@ -331,6 +350,24 @@ export async function LoginCodesRoutes(
     }
   }
 
+  // Cache a successful availability probe for this route instance; negative
+  // results and probe errors stay uncached so a transient failure recovers.
+  let storeAvailable = false;
+  async function checkStoreAvailable(context: Span | undefined): Promise<boolean> {
+    if (storeAvailable) {
+      return true;
+    }
+    try {
+      const available = await store.available(context);
+      if (available) {
+        storeAvailable = true;
+      }
+      return available;
+    } catch {
+      return false;
+    }
+  }
+
   /**
    * Gate the mutating endpoints on the feature being enabled, the HMAC key
    * being available and the table existing. Returns the key, or the failure
@@ -358,12 +395,7 @@ export async function LoginCodesRoutes(
         nowMs,
       );
     }
-    let available = false;
-    try {
-      available = await store.available(context);
-    } catch {
-      available = false;
-    }
+    const available = await checkStoreAvailable(context);
     if (!available) {
       return failure(
         503,
@@ -412,7 +444,7 @@ export async function LoginCodesRoutes(
     if (settings.enabled) {
       try {
         const key = await resolveHashKey();
-        available = key !== "" && (await store.available(context));
+        available = key !== "" && (await checkStoreAvailable(context));
       } catch {
         available = false;
       }
@@ -455,18 +487,25 @@ export async function LoginCodesRoutes(
       }
       const key = availability.value;
       // Lazy, bounded cleanup: no scheduler, works with any replica count.
-      try {
-        await store.cleanup(
-          {
-            olderThan: LoginCodeIso(
-              nowMs - LOGIN_CODE_RETENTION_HOURS * 3600 * 1000,
-            ),
-            limit: LOGIN_CODE_CLEANUP_LIMIT,
-          },
-          context,
-        );
-      } catch {
-        // Best effort.
+      // Throttled per plugin instance; two replicas may still run it safely.
+      if (
+        lastCleanupAt === undefined ||
+        nowMs - lastCleanupAt >= CLEANUP_INTERVAL_MS
+      ) {
+        lastCleanupAt = nowMs;
+        try {
+          await store.cleanup(
+            {
+              olderThan: LoginCodeIso(
+                nowMs - LOGIN_CODE_RETENTION_HOURS * 3600 * 1000,
+              ),
+              limit: LOGIN_CODE_CLEANUP_LIMIT,
+            },
+            context,
+          );
+        } catch {
+          // Best effort.
+        }
       }
       const userAgent = LoginCodeTruncateUserAgent(
         req.headers["user-agent"],
@@ -491,6 +530,7 @@ export async function LoginCodesRoutes(
             expiresAt,
             requestUserAgent: userAgent,
             maxPending: settings.maxPending,
+            now: createdAt,
           },
           context,
         );
@@ -1035,6 +1075,37 @@ export async function LoginCodesRoutes(
           ),
         );
       }
+      if (record.status === "consumed") {
+        return sendFailure(
+          res,
+          failure(
+            409,
+            LOGIN_CODE_ERROR_ALREADY_USED,
+            "Already Used",
+            nowMs,
+          ),
+        );
+      }
+      if (LoginCodeIsExpiredAt(record, nowMs)) {
+        if (record.status === "pending" || record.status === "approved") {
+          await store
+            .markExpired({ id: record.id, updatedAt: LoginCodeIso(nowMs) }, context)
+            .catch(() => false);
+          emit({
+            type: "login_code_failed",
+            requestId: record.id,
+            deviceLabel: LoginCodeDeviceLabel(record.requestUserAgent),
+            reason: "expired",
+            ip: req.ip,
+          });
+        }
+        setNoStoreHeaders(res);
+        return res.status(200).send({
+          status: "expired",
+          expiresAt: record.expiresAt,
+          serverTime: LoginCodeIso(nowMs),
+        });
+      }
       if (record.status === "cancelled") {
         setNoStoreHeaders(res);
         return res.status(200).send({
@@ -1042,7 +1113,7 @@ export async function LoginCodesRoutes(
           serverTime: LoginCodeIso(nowMs),
         });
       }
-      if (record.status === "approved" || record.status === "consumed") {
+      if (record.status === "approved") {
         return sendFailure(
           res,
           failure(
@@ -1073,6 +1144,18 @@ export async function LoginCodesRoutes(
           requestTokenHash,
           context,
         );
+        if (
+          refreshed &&
+          (refreshed.status === "expired" ||
+            LoginCodeIsExpiredAt(refreshed, nowMs))
+        ) {
+          setNoStoreHeaders(res);
+          return res.status(200).send({
+            status: "expired",
+            expiresAt: refreshed.expiresAt,
+            serverTime: LoginCodeIso(nowMs),
+          });
+        }
         if (refreshed?.status === "cancelled") {
           setNoStoreHeaders(res);
           return res.status(200).send({
