@@ -1,6 +1,6 @@
 {
   "name": "@devopsplaybook.io/common-utils",
-  "version": "2.23.0",
+  "version": "2.24.0",
   "description": "Shared utility modules for devopsplaybook.io projects (DB, Config, OTel context, auth/users, notifications, LLM, system helpers)",
   "keywords": [
     "Open Telemetry",
@@ -89,6 +89,10 @@
     "./timeout": {
       "types": "./dist/src/Timeout.d.ts",
       "default": "./dist/src/Timeout.js"
+    },
+    "./test-environment": {
+      "types": "./dist/src/TestEnvironment.d.ts",
+      "default": "./dist/src/TestEnvironment.js"
     }
   },
   "files": [
@@ -104,7 +108,7 @@
     "test": "jest --coverage"
   },
   "dependencies": {
-    "@devopsplaybook.io/otel-utils": "^1.17.2",
+    "@devopsplaybook.io/otel-utils": "^1.22.0",
     "@devopsplaybook.io/otel-utils-fastify": "^1.14.2",
     "@fastify/rate-limit": "^11.3.0",
     "@opentelemetry/api": "^1.10.0",
