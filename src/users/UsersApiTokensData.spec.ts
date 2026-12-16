@@ -186,7 +186,9 @@ describe("UsersApiTokensData", () => {
     const apiTokens = await UsersApiTokensDataListByUser(undefined, "user-1");
 
     const [, sql, params] = mockedQuery.mock.calls[0];
-    expect(sql).toBe('SELECT * FROM users_api_tokens WHERE "userId" = ?');
+    expect(sql).toBe(
+      'SELECT * FROM users_api_tokens WHERE "userId" = ? ORDER BY "dateCreated" DESC, "id" ASC',
+    );
     expect(params).toEqual(["user-1"]);
     expect(apiTokens.length).toBe(1);
     const transport = apiTokens[0].toTransportJson();
@@ -351,6 +353,104 @@ describe("UsersApiTokensData", () => {
         "2026-09-14T12:00:00.000Z",
       );
 
+      expect(mockedExec).not.toHaveBeenCalled();
+    });
+  });
+
+  it("should prune expired tokens before the cap check when optional columns exist", async () => {
+    await jest.isolateModulesAsync(async () => {
+      const freshModule =
+        require("./UsersApiTokensData") as typeof import("./UsersApiTokensData");
+      freshModule.UsersApiTokensDataSetOTel(mockTracer);
+
+      mockedQuery
+        .mockResolvedValueOnce([])
+        .mockResolvedValueOnce([
+          { id: "expired-past", expiresAt: "2020-01-01T00:00:00.000Z" },
+          { id: "expired-malformed", expiresAt: "not-a-date" },
+          { id: "future", expiresAt: "2999-01-01T00:00:00.000Z" },
+          { id: "no-expiry", expiresAt: null },
+          { id: "empty-expiry", expiresAt: "" },
+        ]);
+      mockedExec
+        .mockResolvedValueOnce(undefined)
+        .mockResolvedValueOnce(undefined)
+        .mockResolvedValueOnce(1);
+
+      const inserted = await freshModule.UsersApiTokensDataAddIfBelowCap(
+        undefined,
+        makeToken(),
+        5,
+      );
+
+      expect(inserted).toBe(true);
+      expect(mockedQuery).toHaveBeenCalledTimes(2);
+      expect(mockedQuery.mock.calls[1][1]).toBe(
+        'SELECT "id", "expiresAt" FROM users_api_tokens WHERE "userId" = ?',
+      );
+      // Only the past and malformed rows are deleted; future/null/empty stay.
+      expect(mockedExec).toHaveBeenCalledTimes(3);
+      expect(mockedExec.mock.calls[0][1]).toBe(
+        'DELETE FROM users_api_tokens WHERE "id" = ?',
+      );
+      expect(mockedExec.mock.calls[0][2]).toEqual(["expired-past"]);
+      expect(mockedExec.mock.calls[1][2]).toEqual(["expired-malformed"]);
+      expect(mockedExec.mock.calls[2][1]).toContain("INSERT INTO users_api_tokens");
+    });
+  });
+
+  it("should skip pruning when optional columns are missing and no expiry is requested", async () => {
+    await jest.isolateModulesAsync(async () => {
+      const freshModule =
+        require("./UsersApiTokensData") as typeof import("./UsersApiTokensData");
+      freshModule.UsersApiTokensDataSetOTel(mockTracer);
+      mockedQuery.mockRejectedValueOnce(
+        new Error('no such column: "expiresAt"'),
+      );
+      mockedExec.mockResolvedValueOnce(1);
+
+      const inserted = await freshModule.UsersApiTokensDataAddIfBelowCap(
+        undefined,
+        makeToken(),
+        5,
+      );
+
+      expect(inserted).toBe(true);
+      expect(mockedQuery).toHaveBeenCalledTimes(1);
+      expect(mockedExec).toHaveBeenCalledTimes(1);
+      expect(mockedExec.mock.calls[0][1]).toBe(
+        'INSERT INTO users_api_tokens ("id", "name", "userId", "tokenHash", "dateCreated") SELECT ?, ?, ?, ?, ? WHERE (SELECT COUNT(*) FROM users_api_tokens WHERE "userId" = ?) < ?',
+      );
+    });
+  });
+
+  it("should throw when a new token has expiresAt but the columns are missing", async () => {
+    await jest.isolateModulesAsync(async () => {
+      const freshModule =
+        require("./UsersApiTokensData") as typeof import("./UsersApiTokensData");
+      freshModule.UsersApiTokensDataSetOTel(mockTracer);
+      mockedQuery.mockRejectedValueOnce(
+        new Error('no such column: "expiresAt"'),
+      );
+
+      const apiToken = makeToken({ expiresAt: "2999-01-01T00:00:00.000Z" });
+      await expect(
+        freshModule.UsersApiTokensDataAddIfBelowCap(undefined, apiToken, 5),
+      ).rejects.toThrow("run the documented migration");
+      expect(mockedExec).not.toHaveBeenCalled();
+    });
+  });
+
+  it("should propagate an unexpected probe failure without inserting", async () => {
+    await jest.isolateModulesAsync(async () => {
+      const freshModule =
+        require("./UsersApiTokensData") as typeof import("./UsersApiTokensData");
+      freshModule.UsersApiTokensDataSetOTel(mockTracer, mockStandardLogger);
+      mockedQuery.mockRejectedValueOnce(new Error("connection lost"));
+
+      await expect(
+        freshModule.UsersApiTokensDataAddIfBelowCap(undefined, makeToken(), 5),
+      ).rejects.toThrow("connection lost");
       expect(mockedExec).not.toHaveBeenCalled();
     });
   });

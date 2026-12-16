@@ -22,6 +22,7 @@ jest.mock("./UsersApiTokensData", () => ({
 
 jest.mock("./UsersData", () => ({
   UsersDataGet: jest.fn(),
+  UsersDataGetLive: jest.fn(),
 }));
 
 import { StandardTracer } from "@devopsplaybook.io/otel-utils";
@@ -50,11 +51,12 @@ import {
   UsersApiTokensDataGetByTokenHash,
   UsersApiTokensDataSetLastUsed,
 } from "./UsersApiTokensData";
-import { UsersDataGet } from "./UsersData";
+import { UsersDataGet, UsersDataGetLive } from "./UsersData";
 
 const mockedGetByHash = UsersApiTokensDataGetByTokenHash as jest.Mock;
 const mockedSetLastUsed = UsersApiTokensDataSetLastUsed as jest.Mock;
-const mockedUsersDataGet = UsersDataGet as jest.Mock;
+const mockedUsersDataGet = UsersDataGetLive as jest.Mock;
+const mockedUsersDataGetFull = UsersDataGet as jest.Mock;
 const mockedQuery = DbUtilsQuerySQL as jest.Mock;
 const mockedExec = DbUtilsExecSQL as jest.Mock;
 const mockedWithLock = DbUtilsWithLock as jest.Mock;
@@ -137,6 +139,7 @@ beforeEach(async () => {
   mockedGetByHash.mockReset();
   mockedSetLastUsed.mockReset();
   mockedUsersDataGet.mockReset();
+  mockedUsersDataGetFull.mockReset();
   mockedExec.mockReset();
   mockedQuery.mockReset();
   mockedQuery.mockResolvedValue([]);
@@ -412,6 +415,7 @@ describe("API token authentication", () => {
 
     expect(mockedGetByHash).toHaveBeenCalledTimes(1);
     expect(mockedUsersDataGet).toHaveBeenCalledTimes(1);
+    expect(mockedUsersDataGetFull).not.toHaveBeenCalled();
   });
 
   it("should share one in-flight resolution between concurrent helpers", async () => {
@@ -607,6 +611,7 @@ describe("Live authorization", () => {
 
     const result = await AuthGetLiveUser(mockReq(`Bearer ${token}`));
     expect(result).toBe(liveUser);
+    expect(mockedUsersDataGetFull).not.toHaveBeenCalled();
   });
 
   it("should keep AuthGetUserSession claim-based for display use", async () => {

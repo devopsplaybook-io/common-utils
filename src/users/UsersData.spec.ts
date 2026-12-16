@@ -37,6 +37,7 @@ import {
   UsersDataDelete,
   UsersDataGet,
   UsersDataGetByName,
+  UsersDataGetLive,
   UsersDataList,
   UsersDataSetOTel,
   UsersDataUpdatePassword,
@@ -164,6 +165,85 @@ describe("UsersData CRUD (real SQLite database)", () => {
     ) as any[];
     expect(raw[0].scopes).toBe('["traces","metrics"]');
     expect(allSpansEnded()).toBe(true);
+  });
+
+  it("should project live users without passwordEncrypted", async () => {
+    await UsersDataAdd(
+      undefined,
+      makeUser("user-1", "alice", "admin", ["traces", "metrics"]),
+    );
+
+    const live = await UsersDataGetLive(undefined, "user-1");
+    expect(live).not.toBeNull();
+    expect(live?.id).toBe("user-1");
+    expect(live?.name).toBe("alice");
+    expect(live?.role).toBe("admin");
+    expect(live?.scopes).toEqual(["traces", "metrics"]);
+    expect(live?.tokenVersion).toBe(0);
+    expect(live?.passwordEncrypted).toBeUndefined();
+
+    // The full read still returns the password hash.
+    expect((await UsersDataGet(undefined, "user-1"))?.passwordEncrypted).toBe(
+      "hash-user-1",
+    );
+    expect(await UsersDataGetLive(undefined, "unknown-id")).toBeNull();
+  });
+
+  it("should fall back to a 4-column live query when tokenVersion is missing", async () => {
+    const legacyDir = nodeFs.mkdtempSync(
+      path.join(os.tmpdir(), "users-data-legacy-"),
+    );
+    try {
+      const legacySqlDir = path.join(legacyDir, "sql");
+      nodeFs.mkdirSync(legacySqlDir, { recursive: true });
+      nodeFs.writeFileSync(
+        path.join(legacySqlDir, "init-0000.sql"),
+        [
+          "CREATE TABLE IF NOT EXISTS metadata (type TEXT, value TEXT, dateCreated TEXT);",
+          "CREATE TABLE IF NOT EXISTS users (",
+          '  "id" TEXT PRIMARY KEY,',
+          '  "name" TEXT NOT NULL,',
+          '  "passwordEncrypted" TEXT,',
+          '  "role" TEXT,',
+          '  "scopes" TEXT',
+          ");",
+        ].join("\n"),
+      );
+      closeCurrentDb();
+      await DbUtilsInit(
+        undefined as never,
+        {
+          DATABASE_TYPE: "sqlite",
+          DATA_DIR: path.join(legacyDir, "data"),
+        } as never,
+        legacySqlDir,
+      );
+      await UsersDataAdd(
+        undefined,
+        makeUser("legacy-1", "alice", "admin", ["traces"]),
+      );
+
+      await jest.isolateModulesAsync(async () => {
+        const freshData =
+          require("./UsersData") as typeof import("./UsersData");
+        freshData.UsersDataSetOTel(mockTracer);
+
+        const live = await freshData.UsersDataGetLive(undefined, "legacy-1");
+        expect(live?.id).toBe("legacy-1");
+        expect(live?.name).toBe("alice");
+        expect(live?.role).toBe("admin");
+        expect(live?.scopes).toEqual(["traces"]);
+        expect(live?.tokenVersion).toBe(0);
+        expect(live?.passwordEncrypted).toBeUndefined();
+
+        // The fallback is cached and keeps working on later calls.
+        const again = await freshData.UsersDataGetLive(undefined, "legacy-1");
+        expect(again?.id).toBe("legacy-1");
+      });
+    } finally {
+      closeCurrentDb();
+      nodeFs.rmSync(legacyDir, { recursive: true, force: true });
+    }
   });
 
   it("should find a user by name and return null when missing", async () => {

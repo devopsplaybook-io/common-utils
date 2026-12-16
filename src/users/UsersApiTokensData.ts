@@ -210,13 +210,18 @@ export async function UsersApiTokensDataAddIfBelowCap(
 ): Promise<boolean> {
   const span = tracer.startSpan("UsersApiTokensDataAddIfBelowCap", context);
   try {
+    const supportsOptionalColumns =
+      await UsersApiTokensDataSupportsOptionalColumns(context);
+    if (apiToken.expiresAt && !supportsOptionalColumns) {
+      throw new Error(
+        "users_api_tokens.expiresAt does not exist: run the documented migration to enable API token expiry",
+      );
+    }
+    if (supportsOptionalColumns) {
+      await pruneExpiredTokensForUser(span, apiToken.userId);
+    }
     let changes: number;
     if (apiToken.expiresAt) {
-      if (!(await UsersApiTokensDataSupportsOptionalColumns(context))) {
-        throw new Error(
-          "users_api_tokens.expiresAt does not exist: run the documented migration to enable API token expiry",
-        );
-      }
       changes = await DbUtilsExecSQL(
         span,
         SQL_QUERIES.INSERT_TOKEN_WITH_EXPIRY_IF_BELOW_CAP,
@@ -249,6 +254,35 @@ export async function UsersApiTokensDataAddIfBelowCap(
     return changes > 0;
   } finally {
     span.end();
+  }
+}
+
+/**
+ * Delete the user's expired tokens using the same fail-closed rule as
+ * authentication: a non-empty expiry that does not parse or is at/past `now`
+ * no longer counts toward the per-user cap.
+ */
+async function pruneExpiredTokensForUser(
+  span: Span,
+  userId: string,
+): Promise<void> {
+  const rowsRaw = await DbUtilsQuerySQL(
+    span,
+    SQL_QUERIES.LIST_TOKEN_EXPIRIES_BY_USER,
+    [userId],
+  );
+  const now = Date.now();
+  for (const rowRaw of rowsRaw) {
+    const row = rowRaw as { id: string; expiresAt?: unknown };
+    const expiresAt = row.expiresAt;
+    if (expiresAt === null || expiresAt === undefined || expiresAt === "") {
+      continue;
+    }
+    const expiresAtMs =
+      typeof expiresAt === "string" ? Date.parse(expiresAt) : NaN;
+    if (!Number.isFinite(expiresAtMs) || expiresAtMs <= now) {
+      await DbUtilsExecSQL(span, SQL_QUERIES.DELETE_TOKEN, [row.id]);
+    }
   }
 }
 
@@ -321,7 +355,10 @@ function fromRaw(tokenRaw: any): UserApiToken {
 const SQL_QUERIES = {
   GET_TOKEN_BY_ID: 'SELECT * FROM users_api_tokens WHERE "id" = ?',
   GET_TOKEN_BY_HASH: 'SELECT * FROM users_api_tokens WHERE "tokenHash" = ?',
-  LIST_TOKENS_BY_USER: 'SELECT * FROM users_api_tokens WHERE "userId" = ?',
+  LIST_TOKENS_BY_USER:
+    'SELECT * FROM users_api_tokens WHERE "userId" = ? ORDER BY "dateCreated" DESC, "id" ASC',
+  LIST_TOKEN_EXPIRIES_BY_USER:
+    'SELECT "id", "expiresAt" FROM users_api_tokens WHERE "userId" = ?',
   COUNT_TOKENS_BY_USER:
     'SELECT COUNT(*) as count FROM users_api_tokens WHERE "userId" = ?',
   INSERT_TOKEN:

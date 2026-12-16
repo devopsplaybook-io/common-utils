@@ -10,7 +10,7 @@ import {
   UsersApiTokensDataGetByTokenHash,
   UsersApiTokensDataSetLastUsed,
 } from "./UsersApiTokensData";
-import { UsersDataGet } from "./UsersData";
+import { UsersDataGetLive } from "./UsersData";
 
 /**
  * Configuration subset required by the auth module.
@@ -436,7 +436,7 @@ function loadLiveUser(req: any, info: any): Promise<User | null> {
     } else {
       const span = tracer.startSpan("AuthGetLiveUser");
       req._authLiveUserPromise = Promise.resolve(
-        UsersDataGet(span, info.userId),
+        UsersDataGetLive(span, info.userId),
       ).finally(() => span.end());
     }
   }
@@ -526,7 +526,7 @@ async function resolveApiToken(req: any, token: string): Promise<any | null> {
         return null;
       }
     }
-    const user = await UsersDataGet(span, apiToken.userId);
+    const user = await UsersDataGetLive(span, apiToken.userId);
     if (!user) {
       rememberRejectedCredential(tokenHash);
       return null;

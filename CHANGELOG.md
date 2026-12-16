@@ -4,6 +4,44 @@ All notable changes to `@devopsplaybook.io/common-utils` are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
 and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.21.0] - 2026-12-16
+
+### Fixed
+
+- **Admin `PUT /users/:id` lost-update race**: the target user is re-read
+  inside the `users_admin_guard` lock (as `DELETE /:id` already did) and
+  role/scopes/demotion decisions are computed from that fresh row, so a
+  concurrent admin mutation can no longer be reverted from a stale snapshot.
+  If the target disappears before the lock is acquired the route answers 404
+  without updating or auditing; password hashing still happens before the
+  lock.
+- **API token revoke enumeration**: `DELETE /tokens/:id` now returns the same
+  403 `Access Denied` (`FORBIDDEN`) for unknown ids and other users' ids when
+  the caller is neither owner nor admin; admins still get 404 for unknown ids
+  and successful owner/admin revocations remain audited.
+- **API token name whitespace/length**: token names are trimmed at the
+  boundary, whitespace-only names answer 400 `Missing: Name`, the 1-255
+  character limit is measured after trimming and the trimmed name is stored.
+- **Expired API tokens no longer count toward the cap**: creating a token
+  prunes the caller's expired rows (using the same fail-closed `Date.parse`
+  rule as authentication) before the cap-checked insert when the optional
+  `expiresAt` column exists; schemas without the optional columns skip pruning
+  and keep working.
+- **Live-user authentication read loads only the needed columns**:
+  `UsersDataGetLive` selects `id`, `name`, `role`, `scopes`, `tokenVersion`
+  (cached fallback without `tokenVersion` for older schemas) and is used for
+  JWT and API-token authentication, so `passwordEncrypted` is not fetched per
+  request. Self-service `PUT /password` loads the full row separately for the
+  old-password check and hash update.
+
+### Changed
+
+- **Deterministic API token listing**: `GET /tokens` is ordered by
+  `dateCreated` descending then `id` ascending.
+- Documentation in `README.md` and `AGENTS.md` updated for the token name,
+  listing, revoke, pruning and live-user projection semantics. No
+  OpenTelemetry metrics were added and no SQL schema migration is required.
+
 ## [2.20.0] - 2026-12-16
 
 ### Fixed
