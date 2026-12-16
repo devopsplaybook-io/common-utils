@@ -54,12 +54,12 @@ export async function DbUtilsInit(
       `Invalid DATABASE_TYPE: ${config.DATABASE_TYPE} (expected "sqlite" or "postgres")`,
     );
   }
-  databaseType = config.DATABASE_TYPE;
-  if (databaseType === "postgres") {
+  if (config.DATABASE_TYPE === "postgres") {
     await PostgresDbUtils.PostgresDbUtilsInit(context, config, sqlDir);
   } else {
     await SqlDbUtils.SqlDbUtilsInit(context, config, sqlDir);
   }
+  databaseType = config.DATABASE_TYPE;
 }
 
 /**

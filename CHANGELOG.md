@@ -4,6 +4,32 @@ All notable changes to `@devopsplaybook.io/common-utils` are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
 and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.23.0] - 2026-12-16
+
+### Fixed
+
+- **Failed Postgres pool init left pools open and half-bound**: when
+  `PostgresDbUtilsInit` fails (connection or migration error), the new pool is
+  now ended and cleared before rethrowing the original error (cleanup failures
+  are swallowed). `PostgresSchemaDbUtils.initSchema` applies the same cleanup
+  to its schema pool, so a failed init cannot leak connections or leave a
+  stale pool bound.
+- **Invalid Postgres timeout config values are ignored**: negative,
+  fractional, non-finite or non-number
+  `DATABASE_POSTGRES_STATEMENT_TIMEOUT_MS` and
+  `DATABASE_POSTGRES_IDLE_IN_TRANSACTION_TIMEOUT_MS` values now fall back to
+  disabled instead of being forwarded to Postgres; `0` still disables and
+  positive integers apply.
+- **DB facade type stayed switched after a failed init**: `DbUtilsInit` now
+  assigns `databaseType` only after the selected backend initialises
+  successfully, so a failed Postgres init leaves the facade on its previous
+  type.
+- **Write error log wording**: `DbUtilsNoTelemetryExecSQL` logs
+  `SQL WRITE ERROR` instead of `SQL INSERT ERROR` for all write failures
+  (INSERT, UPDATE, DELETE).
+
+No new OpenTelemetry metrics were added.
+
 ## [2.22.0] - 2026-12-16
 
 ### Fixed

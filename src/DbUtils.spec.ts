@@ -164,6 +164,41 @@ describe("DbUtilsInit", () => {
     expect(DbUtilsGetType()).toBe("sqlite");
   });
 
+  it("keeps the previous databaseType when Postgres init fails", async () => {
+    await jest.isolateModulesAsync(async () => {
+      const dbUtils = require("./DbUtils") as typeof import("./DbUtils");
+      const postgresDbUtils =
+        require("./PostgresDbUtils") as typeof import("./PostgresDbUtils");
+      (postgresDbUtils.PostgresDbUtilsInit as jest.Mock).mockRejectedValueOnce(
+        new Error("init failed"),
+      );
+
+      await expect(
+        dbUtils.DbUtilsInit(
+          undefined as never,
+          { DATABASE_TYPE: "postgres" } as never,
+          "/sql",
+        ),
+      ).rejects.toThrow("init failed");
+
+      expect(dbUtils.DbUtilsGetType()).toBe("sqlite");
+    });
+  });
+
+  it("switches to postgres only after a successful init", async () => {
+    await jest.isolateModulesAsync(async () => {
+      const dbUtils = require("./DbUtils") as typeof import("./DbUtils");
+
+      await dbUtils.DbUtilsInit(
+        undefined as never,
+        { DATABASE_TYPE: "postgres" } as never,
+        "/sql",
+      );
+
+      expect(dbUtils.DbUtilsGetType()).toBe("postgres");
+    });
+  });
+
   it("converts placeholders for the Postgres exec and query paths", async () => {
     await jest.isolateModulesAsync(async () => {
       const dbUtils = require("./DbUtils") as typeof import("./DbUtils");

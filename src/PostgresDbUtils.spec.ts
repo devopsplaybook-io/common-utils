@@ -34,6 +34,7 @@ import {
   PostgresDbConfig,
   PostgresDbUtilsExecSQL,
   PostgresDbUtilsExecSQLFile,
+  PostgresDbUtilsGetPool,
   PostgresDbUtilsInit,
   PostgresDbUtilsQuerySQL,
   PostgresDbUtilsSetOTel,
@@ -246,6 +247,11 @@ describe("PostgresDbUtilsInit migrations", () => {
     // The advisory lock is released even though the migration failed
     expect(statements.slice(-1)[0]).toBe("SELECT pg_advisory_unlock($1)");
     expect(mockClientRelease).toHaveBeenCalledTimes(1);
+    // The failed pool is closed and cleared so later calls cannot reuse it
+    expect(functionalPool().end).toHaveBeenCalledTimes(1);
+    expect(() => PostgresDbUtilsGetPool()).toThrow(
+      "Postgres pool not initialized; call PostgresDbUtilsInit first",
+    );
     expect(allSpansEnded()).toBe(true);
   });
 
@@ -262,14 +268,34 @@ describe("PostgresDbUtilsInit migrations", () => {
     expect(allSpansEnded()).toBe(true);
   });
 
-  it("ends the init span when the pool connection is rejected", async () => {
+  it("ends the init span and cleans up the pool when the connection is rejected", async () => {
     mockConnect.mockRejectedValue(new Error("ECONNREFUSED"));
 
     await expect(
       PostgresDbUtilsInit(undefined as never, makeConfig(), "/sql"),
     ).rejects.toThrow("ECONNREFUSED");
 
+    expect(functionalPool().end).toHaveBeenCalledTimes(1);
+    expect(() => PostgresDbUtilsGetPool()).toThrow(
+      "Postgres pool not initialized; call PostgresDbUtilsInit first",
+    );
     expect(allSpansEnded()).toBe(true);
+  });
+
+  it("still rethrows the original error when pool cleanup fails", async () => {
+    mockConnect.mockImplementation(async () => {
+      functionalPool().end.mockRejectedValue(new Error("end failed"));
+      throw new Error("ECONNREFUSED");
+    });
+
+    await expect(
+      PostgresDbUtilsInit(undefined as never, makeConfig(), "/sql"),
+    ).rejects.toThrow("ECONNREFUSED");
+
+    expect(functionalPool().end).toHaveBeenCalledTimes(1);
+    expect(() => PostgresDbUtilsGetPool()).toThrow(
+      "Postgres pool not initialized; call PostgresDbUtilsInit first",
+    );
   });
 
   it("applies the configured timeouts to the pool", async () => {
@@ -294,12 +320,38 @@ describe("PostgresDbUtilsInit migrations", () => {
 
   it("omits the timeouts from the pool when disabled", async () => {
     setupFakeMetadataTable([99]);
-    await PostgresDbUtilsInit(undefined as never, makeConfig(), "/sql");
+    await PostgresDbUtilsInit(
+      undefined as never,
+      makeConfig({
+        DATABASE_POSTGRES_STATEMENT_TIMEOUT_MS: 0,
+        DATABASE_POSTGRES_IDLE_IN_TRANSACTION_TIMEOUT_MS: 0,
+      }),
+      "/sql",
+    );
 
     const config = functionalPool().config;
     expect(config.statement_timeout).toBeUndefined();
     expect(config.idle_in_transaction_session_timeout).toBeUndefined();
   });
+
+  it.each([-1, 1.5, NaN, Infinity, "15000", null])(
+    "ignores invalid timeout values (%p) and leaves the pool timeouts unset",
+    async (invalid) => {
+      setupFakeMetadataTable([99]);
+      await PostgresDbUtilsInit(
+        undefined as never,
+        makeConfig({
+          DATABASE_POSTGRES_STATEMENT_TIMEOUT_MS: invalid as never,
+          DATABASE_POSTGRES_IDLE_IN_TRANSACTION_TIMEOUT_MS: invalid as never,
+        }),
+        "/sql",
+      );
+
+      const config = functionalPool().config;
+      expect(config.statement_timeout).toBeUndefined();
+      expect(config.idle_in_transaction_session_timeout).toBeUndefined();
+    },
+  );
 
   it("ignores files whose names only contain init-NNNN.sql", async () => {
     mockReaddir.mockResolvedValue([
@@ -879,6 +931,52 @@ describe("PostgresSchemaDbUtils", () => {
       schemaDb.execSQLFile(undefined as never, "/sql/missing.sql", true),
     ).rejects.toThrow("ENOENT");
     expect(allSpansEnded()).toBe(true);
+  });
+
+  it("ends and clears the schema pool when the connection is rejected", async () => {
+    mockConnect.mockRejectedValue(new Error("ECONNREFUSED"));
+    const schemaDb = new PostgresSchemaDbUtils("myschema");
+
+    await expect(
+      schemaDb.initSchema(undefined as never, makeConfig(), "/sql"),
+    ).rejects.toThrow("ECONNREFUSED");
+
+    expect(mockCreatedPools[0].end).toHaveBeenCalledTimes(1);
+    expect(allSpansEnded()).toBe(true);
+    await expect(
+      schemaDb.execSQL(undefined as never, "SELECT 1", [], true),
+    ).rejects.toThrow("Pool not initialized");
+    await expect(
+      schemaDb.querySQL(undefined as never, "SELECT 1", [], true),
+    ).rejects.toThrow("Pool not initialized");
+  });
+
+  it("ends and clears the schema pool when a migration fails", async () => {
+    mockReaddir.mockResolvedValue(["init-0000.sql", "init-0001.sql"]);
+    mockReadFile.mockImplementation(async (filename: string) =>
+      Buffer.from(filename.endsWith("init-0001.sql") ? "SQL:BROKEN" : `SQL:${filename}`),
+    );
+    mockClientQuery.mockImplementation(async (sql: string) => {
+      if (String(sql) === "SQL:BROKEN") {
+        throw new Error("syntax error at or near BROKEN");
+      }
+      return { rows: [{ version: 0 }], rowCount: 1 };
+    });
+    const schemaDb = new PostgresSchemaDbUtils("myschema");
+
+    await expect(
+      schemaDb.initSchema(undefined as never, makeConfig(), "/sql"),
+    ).rejects.toThrow("syntax error at or near BROKEN");
+
+    expect(mockCreatedPools[0].end).toHaveBeenCalledTimes(1);
+    expect(mockClientRelease).toHaveBeenCalledTimes(1);
+    expect(allSpansEnded()).toBe(true);
+    await expect(
+      schemaDb.execSQL(undefined as never, "SELECT 1", [], true),
+    ).rejects.toThrow("Pool not initialized");
+    await expect(
+      schemaDb.querySQL(undefined as never, "SELECT 1", [], true),
+    ).rejects.toThrow("Pool not initialized");
   });
 });
 

@@ -137,6 +137,16 @@ function requirePool(): Pool {
 // Internal helpers
 // ---------------------------------------------------------------------------
 
+/** Accept only non-negative finite integers; anything else disables the setting. */
+function nonNegativeIntegerOrUndefined(value: unknown): number | undefined {
+  return typeof value === "number" &&
+    Number.isFinite(value) &&
+    Number.isInteger(value) &&
+    value >= 0
+    ? value
+    : undefined;
+}
+
 /** Build the connection options shared by every pool. */
 function buildPoolConfig(
   config: PostgresDbConfig,
@@ -158,12 +168,17 @@ function buildPoolConfig(
   if (searchPath) {
     poolConfig.options = `-c search_path=${searchPath}`;
   }
-  if (config.DATABASE_POSTGRES_STATEMENT_TIMEOUT_MS) {
-    poolConfig.statement_timeout = config.DATABASE_POSTGRES_STATEMENT_TIMEOUT_MS;
+  const statementTimeout = nonNegativeIntegerOrUndefined(
+    config.DATABASE_POSTGRES_STATEMENT_TIMEOUT_MS,
+  );
+  if (statementTimeout !== undefined && statementTimeout > 0) {
+    poolConfig.statement_timeout = statementTimeout;
   }
-  if (config.DATABASE_POSTGRES_IDLE_IN_TRANSACTION_TIMEOUT_MS) {
-    poolConfig.idle_in_transaction_session_timeout =
-      config.DATABASE_POSTGRES_IDLE_IN_TRANSACTION_TIMEOUT_MS;
+  const idleInTransactionTimeout = nonNegativeIntegerOrUndefined(
+    config.DATABASE_POSTGRES_IDLE_IN_TRANSACTION_TIMEOUT_MS,
+  );
+  if (idleInTransactionTimeout !== undefined && idleInTransactionTimeout > 0) {
+    poolConfig.idle_in_transaction_session_timeout = idleInTransactionTimeout;
   }
   return poolConfig;
 }
@@ -350,63 +365,73 @@ export class PostgresSchemaDbUtils {
         `Schema pool initialized with search_path: ${this.schemaName}`,
       );
 
-      const client = await schemaPool.connect();
       try {
-        await withAdvisoryLockOnClient(
-          client,
-          POSTGRES_LOCK_KEYS.migration,
-          async () => {
-            await queryOnClient(
-              client,
-              span,
-              "PostgresSchemaDbUtilsExecSQLForSchema",
-              `CREATE SCHEMA IF NOT EXISTS ${this.schemaName};`,
-            );
-            await queryOnClient(
-              client,
-              span,
-              "PostgresSchemaDbUtilsExecSQLForSchema",
-              `SET search_path TO ${this.schemaName};`,
-            );
-            await applyMigrationOnClient(
-              client,
-              span,
-              `${sqlDir}/init-0000.sql`,
-              null,
-            );
-
-            let dbVersionApplied = 0;
-            try {
-              dbVersionApplied = await readAppliedVersion(
+        const client = await schemaPool.connect();
+        try {
+          await withAdvisoryLockOnClient(
+            client,
+            POSTGRES_LOCK_KEYS.migration,
+            async () => {
+              await queryOnClient(
                 client,
                 span,
-                "PostgresSchemaDbUtilsQuerySQLForSchema",
+                "PostgresSchemaDbUtilsExecSQLForSchema",
+                `CREATE SCHEMA IF NOT EXISTS ${this.schemaName};`,
               );
-            } catch {
-              // The metadata table might not exist yet
-            }
-            this.moduleLogger.info(`Current DB Version: ${dbVersionApplied}`);
+              await queryOnClient(
+                client,
+                span,
+                "PostgresSchemaDbUtilsExecSQLForSchema",
+                `SET search_path TO ${this.schemaName};`,
+              );
+              await applyMigrationOnClient(
+                client,
+                span,
+                `${sqlDir}/init-0000.sql`,
+                null,
+              );
 
-            const initFiles = (await fs.readdir(sqlDir)).sort();
-            for (const initFile of initFiles) {
-              const match = /^init-(\d+)\.sql$/.exec(initFile);
-              if (match) {
-                const dbVersionInitFile = Number(match[1]);
-                if (dbVersionInitFile > dbVersionApplied) {
-                  this.moduleLogger.info(`Applying migration: ${initFile}`);
-                  await applyMigrationOnClient(
-                    client,
-                    span,
-                    `${sqlDir}/${initFile}`,
-                    dbVersionInitFile,
-                  );
+              let dbVersionApplied = 0;
+              try {
+                dbVersionApplied = await readAppliedVersion(
+                  client,
+                  span,
+                  "PostgresSchemaDbUtilsQuerySQLForSchema",
+                );
+              } catch {
+                // The metadata table might not exist yet
+              }
+              this.moduleLogger.info(`Current DB Version: ${dbVersionApplied}`);
+
+              const initFiles = (await fs.readdir(sqlDir)).sort();
+              for (const initFile of initFiles) {
+                const match = /^init-(\d+)\.sql$/.exec(initFile);
+                if (match) {
+                  const dbVersionInitFile = Number(match[1]);
+                  if (dbVersionInitFile > dbVersionApplied) {
+                    this.moduleLogger.info(`Applying migration: ${initFile}`);
+                    await applyMigrationOnClient(
+                      client,
+                      span,
+                      `${sqlDir}/${initFile}`,
+                      dbVersionInitFile,
+                    );
+                  }
                 }
               }
-            }
-          },
-        );
-      } finally {
-        client.release();
+            },
+          );
+        } finally {
+          client.release();
+        }
+      } catch (error) {
+        if (this.schemaPool === schemaPool) {
+          this.schemaPool = null;
+        }
+        await schemaPool.end().catch(() => {
+          // Ignore errors on close
+        });
+        throw error;
       }
     } finally {
       span.end();
@@ -681,44 +706,54 @@ export async function PostgresDbUtilsInit(
       logger.error("PostgreSQL pool connection error", err);
     });
 
-    const client = await newPool.connect();
     try {
-      await withAdvisoryLockOnClient(
-        client,
-        POSTGRES_LOCK_KEYS.migration,
-        async () => {
-          await applyMigrationOnClient(
-            client,
-            span,
-            `${sqlDir}/init-0000.sql`,
-            null,
-          );
-          const dbVersionApplied = await readAppliedVersion(
-            client,
-            span,
-            "PostgresDbUtilsQuerySQL",
-          );
-          logger.info(`Current DB Version: ${dbVersionApplied}`, span);
-          const initFiles = (await fs.readdir(sqlDir)).sort();
-          for (const initFile of initFiles) {
-            const match = /^init-(\d+)\.sql$/.exec(initFile);
-            if (match) {
-              const dbVersionInitFile = Number(match[1]);
-              if (dbVersionInitFile > dbVersionApplied) {
-                logger.info(`Loading init file: ${initFile}`, span);
-                await applyMigrationOnClient(
-                  client,
-                  span,
-                  `${sqlDir}/${initFile}`,
-                  dbVersionInitFile,
-                );
+      const client = await newPool.connect();
+      try {
+        await withAdvisoryLockOnClient(
+          client,
+          POSTGRES_LOCK_KEYS.migration,
+          async () => {
+            await applyMigrationOnClient(
+              client,
+              span,
+              `${sqlDir}/init-0000.sql`,
+              null,
+            );
+            const dbVersionApplied = await readAppliedVersion(
+              client,
+              span,
+              "PostgresDbUtilsQuerySQL",
+            );
+            logger.info(`Current DB Version: ${dbVersionApplied}`, span);
+            const initFiles = (await fs.readdir(sqlDir)).sort();
+            for (const initFile of initFiles) {
+              const match = /^init-(\d+)\.sql$/.exec(initFile);
+              if (match) {
+                const dbVersionInitFile = Number(match[1]);
+                if (dbVersionInitFile > dbVersionApplied) {
+                  logger.info(`Loading init file: ${initFile}`, span);
+                  await applyMigrationOnClient(
+                    client,
+                    span,
+                    `${sqlDir}/${initFile}`,
+                    dbVersionInitFile,
+                  );
+                }
               }
             }
-          }
-        },
-      );
-    } finally {
-      client.release();
+          },
+        );
+      } finally {
+        client.release();
+      }
+    } catch (error) {
+      if (pool === newPool) {
+        pool = undefined;
+      }
+      await newPool.end().catch(() => {
+        // Ignore errors on close
+      });
+      throw error;
     }
   } finally {
     span.end();

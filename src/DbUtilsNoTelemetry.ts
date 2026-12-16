@@ -250,7 +250,7 @@ export function DbUtilsNoTelemetryExecSQL(
       .query(pgSql, params)
       .then((result) => result.rowCount || 0)
       .catch((error: Error) => {
-        logError(`SQL INSERT ERROR: ${sql.substring(0, 200)}`, error);
+        logError(`SQL WRITE ERROR: ${sql.substring(0, 200)}`, error);
         throw error;
       });
   }
@@ -261,7 +261,7 @@ export function DbUtilsNoTelemetryExecSQL(
     const result = stmt.run(params);
     return result.changes;
   } catch (error) {
-    logError(`SQL INSERT ERROR: ${sql.substring(0, 200)}`, error as Error);
+    logError(`SQL WRITE ERROR: ${sql.substring(0, 200)}`, error as Error);
     throw error;
   }
 }
