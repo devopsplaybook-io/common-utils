@@ -4,7 +4,31 @@ import * as path from "path";
 import Fastify, { FastifyInstance } from "fastify";
 import * as jwt from "jsonwebtoken";
 import { StandardLogger, StandardTracer } from "@devopsplaybook.io/otel-utils";
-import { DbUtilsExecSQL, DbUtilsGetDatabase, DbUtilsInit, DbUtilsQuerySQL, DbUtilsSetOTel } from "../DbUtils";
+
+// Wrap DbUtilsWithLock so race tests can pause a request just before it
+// enters the admin lock while every other DbUtils export stays real.
+jest.mock("../DbUtils", () => {
+  const actual = jest.requireActual("../DbUtils") as typeof import("../DbUtils");
+  return {
+    ...actual,
+    DbUtilsWithLock: jest.fn(
+      (
+        lock: string,
+        callback: () => Promise<unknown>,
+        context?: unknown,
+      ) => actual.DbUtilsWithLock(lock, callback, context as never),
+    ),
+  };
+});
+
+import {
+  DbUtilsExecSQL,
+  DbUtilsGetDatabase,
+  DbUtilsInit,
+  DbUtilsQuerySQL,
+  DbUtilsSetOTel,
+  DbUtilsWithLock,
+} from "../DbUtils";
 import {
   AuthGenerateJWT,
   AuthGetUserSession,
@@ -585,6 +609,106 @@ describe("UsersRoutes: user listing", () => {
   });
 });
 
+describe("UsersRoutes: admin update races", () => {
+  it("re-reads the target user inside the admin lock so a stale snapshot cannot revert a demotion", async () => {
+    const rootToken = await bootstrapAdmin("root", "root-pass");
+    const admin2Id = await createUserViaAdmin(
+      rootToken,
+      "admin2",
+      "admin2-pass",
+      "admin",
+    );
+
+    let releaseLock!: () => void;
+    const lockGate = new Promise<void>((resolve) => (releaseLock = resolve));
+    let lockEntered!: () => void;
+    const entered = new Promise<void>((resolve) => (lockEntered = resolve));
+    (DbUtilsWithLock as jest.Mock).mockImplementationOnce(
+      async (_lock: string, callback: () => Promise<unknown>) => {
+        lockEntered();
+        await lockGate;
+        return callback();
+      },
+    );
+
+    // Scope-only update: the pre-lock snapshot has admin2 as role=admin.
+    const first = app.inject({
+      method: "PUT",
+      url: `/api/users/${admin2Id}`,
+      payload: { scopes: ["traces"] },
+      headers: auth(rootToken),
+    });
+    await entered;
+
+    // Another admin demotes admin2 while the first request is paused.
+    const demote = await app.inject({
+      method: "PUT",
+      url: `/api/users/${admin2Id}`,
+      payload: { role: "user" },
+      headers: auth(rootToken),
+    });
+    expect(demote.statusCode).toBe(201);
+    expect(demote.json().user.role).toBe("user");
+
+    releaseLock();
+    const firstRes = await first;
+    expect(firstRes.statusCode).toBe(201);
+    // The response and the stored row reflect the fresh role (user), not the
+    // stale admin snapshot.
+    expect(firstRes.json().user.role).toBe("user");
+    expect(firstRes.json().user.scopes).toEqual(["traces"]);
+    const stored = await UsersDataGetByName(undefined, "admin2");
+    expect(stored?.role).toBe("user");
+    expect(stored?.scopes).toEqual(["traces"]);
+  });
+
+  it("answers 404 with no update when the target is deleted before the lock is acquired", async () => {
+    const rootToken = await bootstrapAdmin("root", "root-pass");
+    const bobId = await createUserViaAdmin(rootToken, "bob", "bob-pass");
+
+    const events: AuthAuditEvent[] = [];
+    AuthSetAuditHandler((event) => events.push(event));
+    events.length = 0;
+
+    let releaseLock!: () => void;
+    const lockGate = new Promise<void>((resolve) => (releaseLock = resolve));
+    let lockEntered!: () => void;
+    const entered = new Promise<void>((resolve) => (lockEntered = resolve));
+    (DbUtilsWithLock as jest.Mock).mockImplementationOnce(
+      async (_lock: string, callback: () => Promise<unknown>) => {
+        lockEntered();
+        await lockGate;
+        return callback();
+      },
+    );
+
+    const first = app.inject({
+      method: "PUT",
+      url: `/api/users/${bobId}`,
+      payload: { scopes: ["metrics"] },
+      headers: auth(rootToken),
+    });
+    await entered;
+
+    const deleted = await app.inject({
+      method: "DELETE",
+      url: `/api/users/${bobId}`,
+      headers: auth(rootToken),
+    });
+    expect(deleted.statusCode).toBe(200);
+
+    releaseLock();
+    const firstRes = await first;
+    expect(firstRes.statusCode).toBe(404);
+    expect(firstRes.json().error).toBe("User Not Found");
+    expect(
+      events.filter(
+        (event) => event.action === "user_update" && event.targetUserId === bobId,
+      ),
+    ).toEqual([]);
+  });
+});
+
 describe("UsersRoutes: API tokens", () => {
   it("creates, lists and revokes an API token (owner flow)", async () => {
     const jwtToken = await bootstrapAdmin();
@@ -642,6 +766,9 @@ describe("UsersRoutes: API tokens", () => {
   });
 
   it("enforces the owner/admin revoke matrix", async () => {
+    const events: AuthAuditEvent[] = [];
+    AuthSetAuditHandler((event) => events.push(event));
+
     const adminToken = await bootstrapAdmin("root", "root-pass");
     await createUserViaAdmin(adminToken, "bob", "bob-pass");
     await createUserViaAdmin(adminToken, "carol", "carol-pass");
@@ -657,6 +784,8 @@ describe("UsersRoutes: API tokens", () => {
     expect(created.statusCode).toBe(201);
     const tokenId = created.json().id as string;
 
+    events.length = 0;
+
     // Another regular user cannot revoke it
     const forbidden = await app.inject({
       method: "DELETE",
@@ -665,6 +794,30 @@ describe("UsersRoutes: API tokens", () => {
     });
     expect(forbidden.statusCode).toBe(403);
 
+    // Unknown ids are indistinguishable from other users' ids for non-admins.
+    const forbiddenUnknown = await app.inject({
+      method: "DELETE",
+      url: "/api/users/tokens/unknown-token-id",
+      headers: auth(carolToken),
+    });
+    expect(forbiddenUnknown.statusCode).toBe(forbidden.statusCode);
+    expect(forbiddenUnknown.json()).toEqual(forbidden.json());
+    expect(forbiddenUnknown.json()).toEqual({
+      error: "Access Denied",
+      code: "FORBIDDEN",
+    });
+    expect(events).toEqual([]);
+
+    // Admins get 404 for unknown ids.
+    const adminUnknown = await app.inject({
+      method: "DELETE",
+      url: "/api/users/tokens/unknown-token-id",
+      headers: auth(adminToken),
+    });
+    expect(adminUnknown.statusCode).toBe(404);
+    expect(adminUnknown.json().error).toBe("API Token Not Found");
+    expect(events).toEqual([]);
+
     // An admin can revoke any token
     const adminRevoke = await app.inject({
       method: "DELETE",
@@ -672,6 +825,34 @@ describe("UsersRoutes: API tokens", () => {
       headers: auth(adminToken),
     });
     expect(adminRevoke.statusCode).toBe(200);
+    expect(
+      events.filter((event) => event.action === "api_token_revoke"),
+    ).toHaveLength(1);
+
+    // The owner can revoke their own token and it is audited.
+    events.length = 0;
+    const owned = await app.inject({
+      method: "POST",
+      url: "/api/users/tokens",
+      payload: { name: "bob-own" },
+      headers: auth(bobToken),
+    });
+    expect(owned.statusCode).toBe(201);
+    events.length = 0;
+    const ownedRevoke = await app.inject({
+      method: "DELETE",
+      url: `/api/users/tokens/${owned.json().id}`,
+      headers: auth(bobToken),
+    });
+    expect(ownedRevoke.statusCode).toBe(200);
+    expect(
+      events.filter((event) => event.action === "api_token_revoke"),
+    ).toEqual([
+      expect.objectContaining({
+        action: "api_token_revoke",
+        tokenId: owned.json().id,
+      }),
+    ]);
 
     // Unauthenticated access is rejected
     const unauthenticated = await app.inject({
@@ -719,6 +900,16 @@ describe("UsersRoutes: API tokens", () => {
       headers: auth(jwtToken),
     });
     expect(missingName.statusCode).toBe(400);
+    expect(missingName.json().error).toBe("Missing: Name");
+
+    const whitespaceName = await app.inject({
+      method: "POST",
+      url: "/api/users/tokens",
+      payload: { name: "   " },
+      headers: auth(jwtToken),
+    });
+    expect(whitespaceName.statusCode).toBe(400);
+    expect(whitespaceName.json().error).toBe("Missing: Name");
 
     const longName = await app.inject({
       method: "POST",
@@ -736,6 +927,43 @@ describe("UsersRoutes: API tokens", () => {
       headers: auth(jwtToken),
     });
     expect(maxName.statusCode).toBe(201);
+
+    const paddedName = await app.inject({
+      method: "POST",
+      url: "/api/users/tokens",
+      payload: { name: "  ci  " },
+      headers: auth(jwtToken),
+    });
+    expect(paddedName.statusCode).toBe(201);
+    expect(paddedName.json().name).toBe("ci");
+
+    const paddedMax = await app.inject({
+      method: "POST",
+      url: "/api/users/tokens",
+      payload: { name: `  ${"y".repeat(255)}  ` },
+      headers: auth(jwtToken),
+    });
+    expect(paddedMax.statusCode).toBe(201);
+    expect(paddedMax.json().name).toBe("y".repeat(255));
+
+    const spacesThenText = await app.inject({
+      method: "POST",
+      url: "/api/users/tokens",
+      payload: { name: `${" ".repeat(255)}x` },
+      headers: auth(jwtToken),
+    });
+    expect(spacesThenText.statusCode).toBe(201);
+    expect(spacesThenText.json().name).toBe("x");
+
+    const listed = await app.inject({
+      method: "GET",
+      url: "/api/users/tokens",
+      headers: auth(jwtToken),
+    });
+    expect(listed.statusCode).toBe(200);
+    const names = listed.json().map((token: { name: string }) => token.name);
+    expect(names).toContain("ci");
+    expect(names).not.toContain("  ci  ");
 
     const invalidDate = await app.inject({
       method: "POST",
@@ -784,6 +1012,92 @@ describe("UsersRoutes: API tokens", () => {
     });
     expect(second.statusCode).toBe(400);
     expect(second.json().error).toContain("Too many API tokens");
+  });
+
+  it("lists tokens deterministically by dateCreated descending then id ascending", async () => {
+    const jwtToken = await bootstrapAdmin();
+    const created: { id: string; name: string }[] = [];
+    for (const name of ["a", "b", "c"]) {
+      const res = await app.inject({
+        method: "POST",
+        url: "/api/users/tokens",
+        payload: { name },
+        headers: auth(jwtToken),
+      });
+      expect(res.statusCode).toBe(201);
+      created.push(res.json() as { id: string; name: string });
+    }
+    const [a, b, c] = created;
+    // a and b share a timestamp; c is newer.
+    for (const token of [a, b]) {
+      DbUtilsExecSQL(
+        undefined,
+        'UPDATE users_api_tokens SET "dateCreated" = ? WHERE "id" = ?',
+        ["2026-01-01T00:00:00.000Z", token.id],
+      );
+    }
+    DbUtilsExecSQL(
+      undefined,
+      'UPDATE users_api_tokens SET "dateCreated" = ? WHERE "id" = ?',
+      ["2026-02-01T00:00:00.000Z", c.id],
+    );
+
+    const listed = await app.inject({
+      method: "GET",
+      url: "/api/users/tokens",
+      headers: auth(jwtToken),
+    });
+    expect(listed.statusCode).toBe(200);
+    const tied = [a, b].sort((x, y) => (x.id < y.id ? -1 : x.id > y.id ? 1 : 0));
+    expect(listed.json().map((token: { id: string }) => token.id)).toEqual([
+      c.id,
+      tied[0].id,
+      tied[1].id,
+    ]);
+  });
+
+  it("prunes expired tokens on creation so they no longer count toward the cap", async () => {
+    const jwtToken = await bootstrapAdmin();
+    await initAuth({ API_TOKENS_MAX_PER_USER: 1 });
+
+    const expiring = await app.inject({
+      method: "POST",
+      url: "/api/users/tokens",
+      payload: { name: "expiring", expiresAt: "2999-01-01T00:00:00.000Z" },
+      headers: auth(jwtToken),
+    });
+    expect(expiring.statusCode).toBe(201);
+    const expiredId = expiring.json().id as string;
+    DbUtilsExecSQL(
+      undefined,
+      'UPDATE users_api_tokens SET "expiresAt" = ? WHERE "id" = ?',
+      ["2020-01-01T00:00:00.000Z", expiredId],
+    );
+
+    const replacement = await app.inject({
+      method: "POST",
+      url: "/api/users/tokens",
+      payload: { name: "replacement" },
+      headers: auth(jwtToken),
+    });
+    expect(replacement.statusCode).toBe(201);
+    const replacementId = replacement.json().id as string;
+
+    const rows = DbUtilsQuerySQL(
+      undefined,
+      'SELECT "id" FROM users_api_tokens WHERE "userId" = (SELECT "id" FROM users WHERE "name" = ?)',
+      ["root"],
+    ) as { id: string }[];
+    expect(rows.map((row) => row.id)).toEqual([replacementId]);
+
+    const listed = await app.inject({
+      method: "GET",
+      url: "/api/users/tokens",
+      headers: auth(jwtToken),
+    });
+    expect(listed.json().map((token: { id: string }) => token.id)).toEqual([
+      replacementId,
+    ]);
   });
 });
 

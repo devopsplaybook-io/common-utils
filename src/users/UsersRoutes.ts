@@ -110,6 +110,25 @@ function validateCredentialsBody(body: Record<string, unknown>): string | null {
   return null;
 }
 
+/** Validate an API token creation body, trimming `name` in place. */
+function validateApiTokenName(body: Record<string, unknown>): string | null {
+  if (isMissing(body.name)) {
+    return "Missing: Name";
+  }
+  if (typeof body.name !== "string") {
+    return "Invalid: Name";
+  }
+  const name = body.name.trim();
+  if (name === "") {
+    return "Missing: Name";
+  }
+  if (name.length > API_TOKEN_NAME_MAX_LENGTH) {
+    return `Name Too Long (max ${API_TOKEN_NAME_MAX_LENGTH} characters)`;
+  }
+  body.name = name;
+  return null;
+}
+
 /** Validate the user-creation body; returns an error message or `null`. */
 function validateCreateBody(body: Record<string, unknown>): string | null {
   const credentialsError = validateCredentialsBody(body);
@@ -602,9 +621,15 @@ export class UsersRoutes {
     fastify.put<PutOwnPassword>("/password", async (req, res) => {
       const context = OTelRequestSpan(req);
       const body = (req.body ?? {}) as Record<string, unknown>;
-      const user = await AuthGetLiveUser(req);
-      if (!user) {
+      const liveUser = await AuthGetLiveUser(req);
+      if (!liveUser) {
         return sendUnauthenticated(res);
+      }
+      // The live auth projection omits passwordEncrypted; this route needs it
+      // for the old-password check and the new hash.
+      const user = await UsersDataGet(context, liveUser.id);
+      if (!user) {
+        return res.status(404).send({ error: "User Not Found" });
       }
       if (isMissing(body.password)) {
         return res.status(400).send({ error: "Missing: Password" });
@@ -707,56 +732,75 @@ export class UsersRoutes {
         }
       }
 
+      // Fast 404 before hashing the password; the authoritative read happens
+      // inside `users_admin_guard` below.
       const user = await UsersDataGet(context, req.params.id);
       if (!user) {
         return res.status(404).send({ error: "User Not Found" });
       }
 
+      let hashedPassword: string | undefined;
+      if (typeof body.password === "string") {
+        // Hash before taking the advisory lock so bcrypt never runs under it.
+        const passwordCarrier = new User();
+        await UserPasswordSetPassword(context, passwordCarrier, body.password);
+        hashedPassword = passwordCarrier.passwordEncrypted;
+      }
+
+      let targetUser: User | null = null;
       let changed = false;
       let lastAdminRefused = false;
       let notFound = false;
 
-      if (typeof body.password === "string") {
-        await UserPasswordSetPassword(context, user, body.password);
-      }
-
       await DbUtilsWithLock(
         "users_admin_guard",
         async () => {
+          // Re-read inside the lock so a concurrent admin mutation is never
+          // reverted from a stale snapshot.
+          const freshUser = await UsersDataGet(context, req.params.id);
+          if (!freshUser) {
+            notFound = true;
+            return;
+          }
+          targetUser = freshUser;
           const newRole =
             body.role !== undefined
               ? body.role === "admin"
                 ? "admin"
                 : "user"
-              : user.role;
+              : freshUser.role;
           const newScopes = Array.isArray(body.scopes)
             ? (body.scopes as string[]).filter((scope) =>
                 User.ALL_SCOPES.includes(scope),
               )
-            : user.scopes;
-          const roleChanged = newRole !== user.role;
+            : freshUser.scopes;
+          const roleChanged = newRole !== freshUser.role;
           const scopesChanged =
-            JSON.stringify(newScopes) !== JSON.stringify(user.scopes);
+            JSON.stringify(newScopes) !== JSON.stringify(freshUser.scopes);
 
-          if (roleChanged && user.role === "admin" && newRole === "user") {
+          if (
+            roleChanged &&
+            freshUser.role === "admin" &&
+            newRole === "user"
+          ) {
             // Demotion guarded by a conditional UPDATE: concurrent demotions
             // can never remove the last administrator.
             const updates = await UsersDataDemoteAdminIfNotLast(
               context,
-              user.id,
-              scopesChanged ? newScopes : user.scopes,
+              freshUser.id,
+              scopesChanged ? newScopes : freshUser.scopes,
             );
             if (updates === 0) {
               lastAdminRefused = true;
               return;
             }
-            user.role = "user";
-            user.scopes = newScopes;
+            freshUser.role = "user";
+            freshUser.scopes = newScopes;
             changed = true;
           } else if (roleChanged || scopesChanged) {
-            user.role = newRole;
-            user.scopes = newScopes;
-            const updates = await UsersDataUpdateUser(context, user);
+            freshUser.role = newRole;
+            freshUser.scopes = newScopes;
+            const updates = await UsersDataUpdateUser(context, freshUser);
             if (updates === 0) {
               notFound = true;
               return;
@@ -766,7 +810,8 @@ export class UsersRoutes {
 
           // If password change requested
           if (typeof body.password === "string") {
-            const updates = await UsersDataUpdatePassword(context, user);
+            freshUser.passwordEncrypted = hashedPassword as string;
+            const updates = await UsersDataUpdatePassword(context, freshUser);
             if (updates === 0) {
               notFound = true;
               return;
@@ -782,18 +827,19 @@ export class UsersRoutes {
           .status(400)
           .send({ error: "At least 1 admin must be defined" });
       }
-      if (notFound) {
+      if (notFound || !targetUser) {
         return res.status(404).send({ error: "User Not Found" });
       }
+      const updatedUser = targetUser as User;
 
       if (changed && AuthJwtRevocationEnabled()) {
-        await UsersDataBumpTokenVersion(context, user.id);
+        await UsersDataBumpTokenVersion(context, updatedUser.id);
       }
       if (
         typeof body.password === "string" &&
         AuthGetApiTokensRevokeOnPasswordChange()
       ) {
-        await UsersApiTokensDataDeleteByUser(context, user.id);
+        await UsersApiTokensDataDeleteByUser(context, updatedUser.id);
       }
 
       if (changed) {
@@ -805,8 +851,8 @@ export class UsersRoutes {
           outcome: "success",
           actorId: actor?.id,
           actorName: actor?.name,
-          targetUserId: user.id,
-          targetUserName: user.name,
+          targetUserId: updatedUser.id,
+          targetUserName: updatedUser.name,
           fields,
           ip: req.ip,
         });
@@ -817,14 +863,16 @@ export class UsersRoutes {
             reason: "admin_reset",
             actorId: actor?.id,
             actorName: actor?.name,
-            targetUserId: user.id,
-            targetUserName: user.name,
+            targetUserId: updatedUser.id,
+            targetUserName: updatedUser.name,
             ip: req.ip,
           });
         }
       }
 
-      return res.status(201).send({ user: user.toTransportJson() });
+      return res
+        .status(201)
+        .send({ user: updatedUser.toTransportJson() });
     });
 
     // ==================== ADMIN: DELETE USER ====================
@@ -897,16 +945,9 @@ export class UsersRoutes {
       if (!user) {
         return sendUnauthenticated(res);
       }
-      if (isMissing(body.name)) {
-        return res.status(400).send({ error: "Missing: Name" });
-      }
-      if (typeof body.name !== "string") {
-        return res.status(400).send({ error: "Invalid: Name" });
-      }
-      if (body.name.length > API_TOKEN_NAME_MAX_LENGTH) {
-        return res.status(400).send({
-          error: `Name Too Long (max ${API_TOKEN_NAME_MAX_LENGTH} characters)`,
-        });
+      const nameError = validateApiTokenName(body);
+      if (nameError) {
+        return res.status(400).send({ error: nameError });
       }
       let expiresAt: string | null = null;
       if (body.expiresAt !== undefined && body.expiresAt !== null) {
@@ -936,7 +977,7 @@ export class UsersRoutes {
       }
       const maxTokens = AuthGetApiTokensMaxPerUser();
       const apiToken = new UserApiToken();
-      apiToken.name = body.name;
+      apiToken.name = body.name as string;
       apiToken.userId = user.id;
       apiToken.dateCreated = new Date().toISOString();
       apiToken.expiresAt = expiresAt;
@@ -995,11 +1036,12 @@ export class UsersRoutes {
         return sendUnauthenticated(res);
       }
       const apiToken = await UsersApiTokensDataGet(context, req.params.id);
-      if (!apiToken) {
-        return res.status(404).send({ error: "API Token Not Found" });
-      }
-      // Owner can always revoke; admins can revoke any token
-      if (apiToken.userId !== user.id && user.role !== "admin") {
+      if (user.role === "admin") {
+        if (!apiToken) {
+          return res.status(404).send({ error: "API Token Not Found" });
+        }
+      } else if (!apiToken || apiToken.userId !== user.id) {
+        // Unknown ids and other users' ids are indistinguishable to non-admins.
         return res
           .status(403)
           .send({ error: "Access Denied", code: AUTH_ERROR_CODE_FORBIDDEN });

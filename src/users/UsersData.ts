@@ -39,6 +39,66 @@ export async function UsersDataGet(
 }
 
 /**
+ * Live-user projection for authentication: selects only the fields needed to
+ * authorize a request (`id`, `name`, `role`, `scopes`, `tokenVersion`) so the
+ * password hash is never loaded per request. `tokenVersion` is projected when
+ * the optional column exists; a definitive missing-column error caches a
+ * 4-column fallback for the process lifetime.
+ */
+let liveUserTokenVersionSupported: boolean | null = null;
+
+function isMissingColumnError(error: unknown): boolean {
+  const err = error as { code?: string; message?: string } | undefined;
+  if (err?.code === "42703") {
+    return true;
+  }
+  const message = typeof err?.message === "string" ? err.message : "";
+  return (
+    /no such column/i.test(message) ||
+    /column .+ does not exist/i.test(message)
+  );
+}
+
+export async function UsersDataGetLive(
+  context: Span | undefined,
+  id: string,
+): Promise<User | null> {
+  const span = tracer.startSpan("UsersDataGetLive", context);
+  try {
+    let usersRaw: any[];
+    if (liveUserTokenVersionSupported === false) {
+      usersRaw = await DbUtilsQuerySQL(span, SQL_QUERIES.GET_USER_LIVE_NO_VERSION, [
+        id,
+      ]);
+    } else {
+      try {
+        usersRaw = await DbUtilsQuerySQL(span, SQL_QUERIES.GET_USER_LIVE, [id]);
+        liveUserTokenVersionSupported = true;
+      } catch (error) {
+        if (
+          liveUserTokenVersionSupported !== null ||
+          !isMissingColumnError(error)
+        ) {
+          throw error;
+        }
+        liveUserTokenVersionSupported = false;
+        usersRaw = await DbUtilsQuerySQL(
+          span,
+          SQL_QUERIES.GET_USER_LIVE_NO_VERSION,
+          [id],
+        );
+      }
+    }
+    if (usersRaw.length > 0) {
+      return fromRaw(usersRaw[0]);
+    }
+    return null;
+  } finally {
+    span.end();
+  }
+}
+
+/**
  * Find a user by name. Matching is case-insensitive (`LOWER("name")`) to match
  * the unique index on `LOWER("name")`; the registered casing is preserved on
  * the returned user.
@@ -380,6 +440,10 @@ function fromRaw(userRaw: any): User {
 
 const SQL_QUERIES = {
   GET_USER_BY_ID: 'SELECT * FROM users WHERE "id" = ?',
+  GET_USER_LIVE:
+    'SELECT "id", "name", "role", "scopes", "tokenVersion" FROM users WHERE "id" = ?',
+  GET_USER_LIVE_NO_VERSION:
+    'SELECT "id", "name", "role", "scopes" FROM users WHERE "id" = ?',
   GET_USER_BY_NAME: 'SELECT * FROM users WHERE LOWER("name") = LOWER(?)',
   LIST_USERS: 'SELECT * FROM users ORDER BY "name" ASC, "id" ASC',
   COUNT_USERS: "SELECT COUNT(*) as count FROM users",
