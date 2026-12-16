@@ -263,6 +263,26 @@ describe("DbUtilsNoTelemetryExecSQL (sqlite)", () => {
     expect(mockPrepare).toHaveBeenCalledTimes(1);
     expect(run).toHaveBeenCalledTimes(2);
   });
+
+  it("logs SQL WRITE ERROR, not SQL INSERT ERROR, for failed sqlite writes", () => {
+    const run = jest.fn(() => {
+      throw new Error("readonly database");
+    });
+    mockPrepare.mockReturnValue({ run, all: jest.fn() } as any);
+
+    expect(() =>
+      DbUtilsNoTelemetryExecSQL("UPDATE ro_table SET a = ?", [1]),
+    ).toThrow("readonly database");
+    expect(() =>
+      DbUtilsNoTelemetryExecSQL("DELETE FROM ro_table WHERE id = ?", [1]),
+    ).toThrow("readonly database");
+
+    expect(mockModuleLogger.error).toHaveBeenCalledTimes(2);
+    for (const call of mockModuleLogger.error.mock.calls) {
+      expect(String(call[0])).toMatch(/^SQL WRITE ERROR:/);
+      expect(String(call[0])).not.toMatch(/^SQL INSERT ERROR:/);
+    }
+  });
 });
 
 describe("DbUtilsNoTelemetry prepared statement cache (sqlite)", () => {
@@ -315,6 +335,19 @@ describe("DbUtilsNoTelemetryExecSQL (postgres)", () => {
     await expect(
       DbUtilsNoTelemetryExecSQL("INSERT INTO pg_fail (c) VALUES (?)", ["x"]),
     ).rejects.toThrow("deadlock detected");
+  });
+
+  it("logs SQL WRITE ERROR, not SQL INSERT ERROR, for failed postgres writes", async () => {
+    mockQuery.mockRejectedValue(new Error("connection lost"));
+
+    await expect(
+      DbUtilsNoTelemetryExecSQL("DELETE FROM pg_write_fail WHERE id = ?", [1]),
+    ).rejects.toThrow("connection lost");
+
+    expect(mockModuleLogger.error).toHaveBeenCalledTimes(1);
+    const message = String(mockModuleLogger.error.mock.calls[0][0]);
+    expect(message).toMatch(/^SQL WRITE ERROR:/);
+    expect(message).not.toMatch(/^SQL INSERT ERROR:/);
   });
 
   it("uses the shared converter for repeated and distinct statements", async () => {
