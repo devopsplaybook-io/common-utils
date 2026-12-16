@@ -4,6 +4,24 @@ All notable changes to `@devopsplaybook.io/common-utils` are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
 and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.22.0] - 2026-12-16
+
+### Fixed
+
+- **LLM error cause could leak the API key**: errors thrown by
+  `LLMClient.request()` now carry a sanitized `cause`
+  (`{ name, message, status?, code? }`, the same object passed to the logger)
+  instead of the raw `AxiosError` whose `config.headers.Authorization` holds
+  the bearer API key. The thrown message still prefers the provider error
+  message.
+- **Per-request `timeoutMs` validation**: non-finite, negative or non-number
+  per-request `timeoutMs` values are ignored and the validated client-level
+  timeout applies (matching constructor validation); `timeoutMs: 0` still
+  disables the timeout.
+- **Production dependency advisory**: `semver` updated to `7.8.6` in
+  `package-lock.json` to clear GHSA-rfgr-cjwv-66j6; `npm audit --omit=dev`
+  reports 0 vulnerabilities.
+
 ## [2.21.0] - 2026-12-16
 
 ### Fixed

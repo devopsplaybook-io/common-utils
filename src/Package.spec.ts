@@ -138,6 +138,20 @@ describe("Packaging", () => {
     expect(
       atLeast(lock.packages["node_modules/fast-uri"].version, "4.2.3"),
     ).toBe(true);
+    expect(
+      atLeast(lock.packages["node_modules/semver"].version, "7.8.6"),
+    ).toBe(true);
+    for (const [location, entry] of Object.entries(lock.packages)) {
+      if (
+        (location === "node_modules/semver" ||
+          location.endsWith("/node_modules/semver")) &&
+        Number((entry as { version: string }).version.split(".")[0]) >= 7
+      ) {
+        expect(
+          atLeast((entry as { version: string }).version, "7.8.6"),
+        ).toBe(true);
+      }
+    }
   });
 
   it("resolves every export target to a compiled source file", () => {
