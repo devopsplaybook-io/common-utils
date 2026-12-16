@@ -56,7 +56,8 @@ export interface LLMRequestOptions {
    * Override the configured timeout for this call, in milliseconds.
    * Set `0` to disable the timeout entirely, for slow models or very large
    * completions that legitimately exceed the client-level timeout.
-   * When omitted, the client-level `timeoutMs` applies.
+   * Non-finite or negative values are ignored and the client-level
+   * `timeoutMs` applies, as when the option is omitted.
    */
   timeoutMs?: number;
 }
@@ -91,6 +92,14 @@ export interface LLMResponse {
    * "unmetered" rather than guessing the token counts.
    */
   usage?: LLMUsage;
+}
+
+/**
+ * A timeout is valid when it is a finite, non-negative number; `0` disables
+ * the timeout.
+ */
+function isValidTimeoutMs(value: unknown): value is number {
+  return typeof value === "number" && Number.isFinite(value) && value >= 0;
 }
 
 /** Console fallback used when no logger is injected. */
@@ -148,12 +157,9 @@ export class LLMClient {
     this.model = config.model;
     // `timeoutMs: 0` is the documented way to disable the timeout; non-finite
     // or negative values fall back to the default like NotificationsClient.
-    this.timeoutMs =
-      config.timeoutMs !== undefined &&
-      Number.isFinite(config.timeoutMs) &&
-      config.timeoutMs >= 0
-        ? config.timeoutMs
-        : 120000;
+    this.timeoutMs = isValidTimeoutMs(config.timeoutMs)
+      ? config.timeoutMs
+      : 120000;
     this.logger = config.logger || consoleLogger;
     this.retry = config.retry;
 
@@ -211,11 +217,15 @@ export class LLMClient {
       body.response_format = { type: "json_object" };
     }
 
+    const requestTimeoutMs = isValidTimeoutMs(options?.timeoutMs)
+      ? options.timeoutMs
+      : undefined;
+
     try {
       const response = await HttpRetry(
         () =>
-          options?.timeoutMs !== undefined
-            ? this.client!.post("", body, { timeout: options.timeoutMs })
+          requestTimeoutMs !== undefined
+            ? this.client!.post("", body, { timeout: requestTimeoutMs })
             : this.client!.post("", body),
         this.retry,
         (attempt, delayMs, error) => {
@@ -249,13 +259,11 @@ export class LLMClient {
       };
     } catch (err) {
       const message = this.extractErrorMessage(err);
-      // Never hand the raw AxiosError to the logger: its `config` carries the
-      // Authorization header (and thus the API key).
-      this.logger.error(
-        `LLMClient: request failed (${message})`,
-        sanitizeHttpError(err),
-      );
-      throw new Error(message, { cause: err });
+      const sanitized = sanitizeHttpError(err);
+      // Never hand the raw AxiosError to the logger or use it as the thrown
+      // cause: its `config.headers.Authorization` carries the bearer API key.
+      this.logger.error(`LLMClient: request failed (${message})`, sanitized);
+      throw new Error(message, { cause: sanitized });
     }
   }
 

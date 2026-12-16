@@ -295,6 +295,31 @@ describe("LLMClient", () => {
       expect(mockPost.mock.calls[0]).toHaveLength(2);
     });
 
+    it.each([
+      Number.NaN,
+      Number.POSITIVE_INFINITY,
+      -1,
+      "5000" as unknown as number,
+    ])(
+      "should ignore an invalid per-request timeoutMs %s",
+      async (timeoutMs) => {
+        mockPost.mockResolvedValue({
+          data: {
+            choices: [{ message: { content: "ok" } }],
+            usage: { total_tokens: 1 },
+          },
+        });
+        const client = createEnabledClient();
+
+        await client.request([{ role: "user", content: "hello" }], {
+          timeoutMs,
+        });
+
+        expect(mockPost).toHaveBeenCalledTimes(1);
+        expect(mockPost.mock.calls[0]).toHaveLength(2);
+      },
+    );
+
     it("should default totalTokens to 0 and content to empty string", async () => {
       mockPost.mockResolvedValue({
         data: { choices: [{ message: { content: null } }] },
@@ -386,7 +411,7 @@ describe("LLMClient", () => {
       );
     });
 
-    it("should never log the request config or Authorization header", async () => {
+    it("should never log or throw the request config or Authorization header", async () => {
       const axiosError = Object.assign(new Error("Request failed 401"), {
         isAxiosError: true,
         code: "ERR_BAD_REQUEST",
@@ -396,20 +421,38 @@ describe("LLMClient", () => {
       mockPost.mockRejectedValue(axiosError);
       const client = createEnabledClient();
 
-      await expect(
-        client.request([{ role: "user", content: "hello" }]),
-      ).rejects.toThrow("Invalid API key");
+      let caught: Error | undefined;
+      try {
+        await client.request([{ role: "user", content: "hello" }]);
+      } catch (error) {
+        caught = error as Error;
+      }
 
-      const logged = mockLogger.error.mock.calls[0][1];
-      expect(logged).toEqual({
+      expect(caught).toBeInstanceOf(Error);
+      expect(caught!.message).toBe("Invalid API key");
+
+      const expectedSanitized = {
         name: "Error",
         message: "Request failed 401",
         status: 401,
         code: "ERR_BAD_REQUEST",
-      });
+      };
+      const logged = mockLogger.error.mock.calls[0][1];
+      expect(logged).toEqual(expectedSanitized);
       expect(JSON.stringify(logged)).not.toContain("super-secret-key");
       expect(JSON.stringify(logged)).not.toContain("Authorization");
       expect(JSON.stringify(logged)).not.toContain("config");
+
+      expect(caught!.cause).toEqual(expectedSanitized);
+      expect(caught!.cause).not.toBe(axiosError);
+      const cause = caught!.cause as Record<string, unknown>;
+      expect(cause.config).toBeUndefined();
+      expect(cause.headers).toBeUndefined();
+      const serializedCause = JSON.stringify(cause);
+      expect(serializedCause).not.toContain("super-secret-key");
+      expect(serializedCause).not.toContain("Authorization");
+      expect(serializedCause).not.toContain("headers");
+      expect(serializedCause).not.toContain("config");
     });
 
     it("should keep the original message for non-provider errors", async () => {
