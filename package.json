@@ -1,6 +1,6 @@
 {
   "name": "@devopsplaybook.io/common-utils",
-  "version": "2.24.1",
+  "version": "2.24.2",
   "description": "Shared utility modules for devopsplaybook.io projects (DB, Config, OTel context, auth/users, notifications, LLM, system helpers)",
   "keywords": [
     "Open Telemetry",
@@ -108,12 +108,12 @@
     "test": "jest --coverage"
   },
   "dependencies": {
-    "@devopsplaybook.io/otel-utils": "^1.22.1",
-    "@devopsplaybook.io/otel-utils-fastify": "^1.15.1",
-    "@fastify/rate-limit": "^11.3.0",
+    "@devopsplaybook.io/otel-utils": "^1.22.2",
+    "@devopsplaybook.io/otel-utils-fastify": "^1.15.2",
+    "@fastify/rate-limit": "^11.3.1",
     "@opentelemetry/api": "^1.10.0",
     "@opentelemetry/sdk-trace": "^3.2.0",
-    "axios": "^1.22.0",
+    "axios": "^1.23.0",
     "bcrypt": "^6.0.0",
     "better-sqlite3": "^13.2.0",
     "fastify": "^5.12.10",
@@ -125,7 +125,7 @@
     "follow-redirects": "^1.16.2"
   },
   "devDependencies": {
-    "@swc/core": "^1.16.31",
+    "@swc/core": "^1.16.32",
     "@swc/jest": "^0.2.39",
     "@testcontainers/postgresql": "^12.2.3",
     "@types/bcrypt": "^6.0.0",
@@ -136,7 +136,7 @@
     "@types/node": "^26.6.12",
     "@types/pg": "^8.23.1",
     "jest": "^30.5.2",
-    "oxlint": "^1.98.0",
+    "oxlint": "^1.99.0",
     "testcontainers": "^12.2.3",
     "typescript": "^7.1.2"
   },
