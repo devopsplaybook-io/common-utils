@@ -4,6 +4,50 @@ All notable changes to `@devopsplaybook.io/common-utils` are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
 and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.25.0] - 2026-12-25
+
+### Added
+
+- **DB telemetry policy (`DB_TELEMETRY_MODE`, `DB_TELEMETRY_SLOW_THRESHOLD_MS`)**:
+  new `DbTelemetry` module (`resolveDbTelemetryPolicy`,
+  `runWithDbTelemetrySpan`, `runWithDbTelemetrySpanAsync`, `startParentedSpan`,
+  `DB_TELEMETRY_DEFAULT_POLICY`) and two `ConfigBase` fields (defaults
+  `"parented"` and `50`). `parented` (the new default) creates an eager child
+  span only when a parent span/context is supplied or a span is active, and
+  otherwise runs untraced while emitting a **backdated** root span (with the
+  buffered `db.*` attributes/events and ERROR status) when a call is slow or
+  throws. `all` restores the historical span-per-call behaviour; `off` emits no
+  DB spans. Invalid modes and negative/non-numeric thresholds reject init with
+  an explicit error.
+- **Deferred spans for background work (`DeferredSpan`)**:
+  `runWithDeferredSpan` / `runWithDeferredSpanAsync` run an operation with
+  `undefined` as span and emit a backdated root span only when
+  `isInteresting(result)` is true, the call exceeds `slowThresholdMs`
+  (default `100` ms, invalid values fall back) or it throws (ERROR status +
+  `recordException`).
+- **SQLite and PostgreSQL operations follow the policy**: `SqlDbUtilsExecSQL`,
+  `SqlDbUtilsQuerySQL`, `SqlDbUtilsExecSQLFile`, the functional
+  `PostgresDbUtils*` helpers (including the deprecated transaction helpers) and
+  `PostgresSchemaDbUtils.execSQL` / `execSQLFile` / `querySQL` / `transaction`
+  (now accepting `Span | undefined`) emit spans per the configured policy.
+  Init and migration spans stay eager. Error logging and debug SQL logging are
+  unchanged.
+- **Request-parented auth spans**: `AuthGetLiveUser` (`AuthGetLiveUser`) and
+  API token resolution (`AuthResolveApiToken`) create a child span only when
+  `OTelRequestSpan(req)` exists, and pass it to `UsersDataGetLive`,
+  `UsersApiTokensDataGetByTokenHash` and `UsersApiTokensDataSetLastUsed`.
+  `UsersDataGetLive`, `UsersApiTokensDataGetByTokenHash` and
+  `UsersApiTokensDataSetLastUsed` no longer create standalone root spans
+  without a parent or active context.
+
+### Changed
+
+- **Reduced trivial DB trace volume by default**: services upgrade from
+  `2.24.x` get `DB_TELEMETRY_MODE=parented`, so fast parentless queries,
+  health-check reads and background polling no longer emit one root trace per
+  call. Set `DB_TELEMETRY_MODE=all` to restore the previous behaviour per
+  service, or `off` to disable DB spans entirely.
+
 ## [2.23.0] - 2026-12-16
 
 ### Fixed

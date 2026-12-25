@@ -25,7 +25,12 @@ jest.mock("./UsersData", () => ({
   UsersDataGetLive: jest.fn(),
 }));
 
+jest.mock("@devopsplaybook.io/otel-utils-fastify", () => ({
+  OTelRequestSpan: jest.fn(),
+}));
+
 import { StandardTracer } from "@devopsplaybook.io/otel-utils";
+import { OTelRequestSpan } from "@devopsplaybook.io/otel-utils-fastify";
 import * as jwt from "jsonwebtoken";
 import { DbUtilsExecSQL, DbUtilsQuerySQL, DbUtilsWithLock } from "../DbUtils";
 import {
@@ -61,9 +66,15 @@ const mockedQuery = DbUtilsQuerySQL as jest.Mock;
 const mockedExec = DbUtilsExecSQL as jest.Mock;
 const mockedWithLock = DbUtilsWithLock as jest.Mock;
 
+const mockSpans: any[] = [];
 const mockTracer = {
-  startSpan: () => ({ end: () => undefined }),
+  startSpan: jest.fn((name: string, parent?: unknown) => {
+    const span = { name, parent, end: jest.fn() };
+    mockSpans.push(span);
+    return span;
+  }),
 } as unknown as StandardTracer;
+const mockedOTelRequestSpan = OTelRequestSpan as jest.Mock;
 
 const APP_SCOPES = ["traces", "metrics", "logs"];
 
@@ -140,11 +151,17 @@ beforeEach(async () => {
   mockedSetLastUsed.mockReset();
   mockedUsersDataGet.mockReset();
   mockedUsersDataGetFull.mockReset();
+  mockSpans.length = 0;
+  (mockTracer.startSpan as jest.Mock).mockClear();
+  mockedOTelRequestSpan.mockReset();
+  mockedOTelRequestSpan.mockReturnValue(undefined);
   mockedExec.mockReset();
   mockedQuery.mockReset();
   mockedQuery.mockResolvedValue([]);
   await AuthInit(undefined as never, makeConfig(), APP_SCOPES);
-  // Ignore the setup init when tests assert on database access.
+  // Ignore the setup init when tests assert on spans or database access.
+  mockSpans.length = 0;
+  (mockTracer.startSpan as jest.Mock).mockClear();
   mockedQuery.mockClear();
   mockedExec.mockClear();
   mockedWithLock.mockClear();
@@ -250,6 +267,103 @@ describe("JWT authentication", () => {
       AuthMustBeAuthenticated(mockReq(`Bearer ${foreign}`), res),
       res,
     );
+  });
+});
+
+describe("request-parented auth spans", () => {
+  it("parents the live-user read to the request span", async () => {
+    const user = makeUser({ id: "user-1", name: "span-user" });
+    const requestSpan = { name: "HTTP GET /me" };
+    mockedOTelRequestSpan.mockReturnValue(requestSpan);
+    mockedUsersDataGet.mockResolvedValue(user);
+    const jwtToken = await AuthGenerateJWT(user);
+
+    const req = mockReq(`Bearer ${jwtToken}`);
+    await AuthGetLiveUser(req);
+
+    expect(mockedUsersDataGet).toHaveBeenCalledWith(mockSpans[0], "user-1");
+    expect(mockSpans).toHaveLength(1);
+    expect(mockSpans[0].name).toBe("AuthGetLiveUser");
+    expect(mockSpans[0].parent).toBe(requestSpan);
+    expect(mockSpans[0].end).toHaveBeenCalledTimes(1);
+  });
+
+  it("starts no live-user span without a request span", async () => {
+    const user = makeUser({ id: "user-1", name: "span-user" });
+    mockedUsersDataGet.mockResolvedValue(user);
+    const jwtToken = await AuthGenerateJWT(user);
+
+    await AuthGetLiveUser(mockReq(`Bearer ${jwtToken}`));
+
+    expect(mockSpans).toHaveLength(0);
+    expect(mockedUsersDataGet).toHaveBeenCalledWith(undefined, "user-1");
+  });
+
+  it("shares one live-user span across repeated calls on the same request", async () => {
+    const user = makeUser({ id: "user-1", name: "span-user" });
+    const requestSpan = { name: "HTTP GET /me" };
+    mockedOTelRequestSpan.mockReturnValue(requestSpan);
+    mockedUsersDataGet.mockResolvedValue(user);
+    const jwtToken = await AuthGenerateJWT(user);
+
+    const req = mockReq(`Bearer ${jwtToken}`);
+    await AuthGetLiveUser(req);
+    await AuthGetLiveUser(req);
+
+    expect(mockSpans).toHaveLength(1);
+    expect(mockSpans[0].name).toBe("AuthGetLiveUser");
+  });
+
+  it("parents the API token resolution to the request span", async () => {
+    const user = makeUser({ id: "user-1", name: "token-user" });
+    const requestSpan = { name: "HTTP GET /me" };
+    mockedOTelRequestSpan.mockReturnValue(requestSpan);
+    mockedGetByHash.mockResolvedValue(makeToken({ id: "token-1" }));
+    mockedUsersDataGet.mockResolvedValue(user);
+
+    const res = mockRes();
+    await AuthMustBeAuthenticated(mockReq("Bearer plain-api-token"), res);
+    expect(res.status).not.toHaveBeenCalled();
+
+    expect(mockSpans).toHaveLength(1);
+    const span = mockSpans[0];
+    expect(span.name).toBe("AuthResolveApiToken");
+    expect(span.parent).toBe(requestSpan);
+    expect(span.end).toHaveBeenCalledTimes(1);
+    expect(mockedGetByHash).toHaveBeenCalledWith(span, expect.any(String));
+    expect(mockedUsersDataGet).toHaveBeenCalledWith(span, "user-1");
+    expect(mockedSetLastUsed).toHaveBeenCalledWith(
+      span,
+      "token-1",
+      expect.any(String),
+    );
+  });
+
+  it("starts no API token span without a request span", async () => {
+    const user = makeUser({ id: "user-1", name: "token-user" });
+    mockedGetByHash.mockResolvedValue(makeToken({ id: "token-1" }));
+    mockedUsersDataGet.mockResolvedValue(user);
+
+    const res = mockRes();
+    await AuthMustBeAuthenticated(mockReq("Bearer plain-api-token"), res);
+    expect(res.status).not.toHaveBeenCalled();
+
+    expect(mockSpans).toHaveLength(0);
+    expect(mockedGetByHash).toHaveBeenCalledWith(undefined, expect.any(String));
+    expect(mockedUsersDataGet).toHaveBeenCalledWith(undefined, "user-1");
+  });
+
+  it("ends the API token span when the token is unknown", async () => {
+    const requestSpan = { name: "HTTP GET /me" };
+    mockedOTelRequestSpan.mockReturnValue(requestSpan);
+    mockedGetByHash.mockResolvedValue(null);
+
+    const session = await AuthGetUserSession(mockReq("Bearer unknown-token"));
+    expect(session.isAuthenticated).toBe(false);
+
+    expect(mockSpans).toHaveLength(1);
+    expect(mockSpans[0].name).toBe("AuthResolveApiToken");
+    expect(mockSpans[0].end).toHaveBeenCalledTimes(1);
   });
 });
 

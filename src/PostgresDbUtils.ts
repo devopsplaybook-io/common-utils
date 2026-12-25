@@ -7,11 +7,18 @@ import {
   StandardLogger,
   ModuleLogger,
 } from "@devopsplaybook.io/otel-utils";
+import {
+  DB_TELEMETRY_DEFAULT_POLICY,
+  DbTelemetryConfig,
+  DbTelemetryPolicy,
+  resolveDbTelemetryPolicy,
+  runWithDbTelemetrySpanAsync,
+} from "./DbTelemetry";
 
 /**
  * Configuration subset required by the Postgres module.
  */
-export interface PostgresDbConfig {
+export interface PostgresDbConfig extends DbTelemetryConfig {
   DATABASE_POSTGRES_HOST: string;
   DATABASE_POSTGRES_PORT: number;
   DATABASE_POSTGRES_USER: string;
@@ -122,6 +129,7 @@ let pool: Pool | undefined;
 let tracer: StandardTracer;
 let logger: ModuleLogger;
 let standardLogger: StandardLogger;
+let dbTelemetryPolicy: DbTelemetryPolicy = { ...DB_TELEMETRY_DEFAULT_POLICY };
 
 /** @throws when called before {@link PostgresDbUtilsInit}. */
 function requirePool(): Pool {
@@ -346,6 +354,7 @@ export class PostgresSchemaDbUtils {
     config: PostgresDbConfig,
     sqlDir: string,
   ): Promise<void> {
+    dbTelemetryPolicy = resolveDbTelemetryPolicy(config);
     const span = tracer.startSpan("PostgresSchemaDbUtilsInit", context);
     try {
       if (this.schemaPool) {
@@ -479,39 +488,44 @@ export class PostgresSchemaDbUtils {
    * @returns Number of rows changed.
    */
   async execSQL(
-    context: Span,
+    context: Span | undefined,
     sql: string,
     params: any[] = [],
     useSchemaPool = false,
   ): Promise<number> {
-    const span = tracer.startSpan("PostgresSchemaDbUtilsExecSQL", context);
-    let targetPool: Pool | null = null;
-    try {
-      targetPool = useSchemaPool ? this.schemaPool : this.runtimePool;
-      if (!targetPool) {
-        throw new Error(
-          `Pool not initialized${useSchemaPool ? ` for schema: ${this.schemaName}` : ""}`,
-        );
-      }
-      setDbSpanAttributes(span, sql);
-      const result = await targetPool.query(sql, params);
-      span.setAttributes({ "db.rows_affected": result.rowCount || 0 });
-      return result.rowCount || 0;
-    } catch (error) {
-      span.setStatus({
-        code: SpanStatusCode.ERROR,
-        message: (error as Error).message,
-      });
-      if (targetPool) {
-        this.moduleLogger.error(
-          `[${useSchemaPool ? this.schemaName : "RUNTIME"}] SQL EXEC ERROR: ${sql}`,
-          error as Error,
-        );
-      }
-      throw error;
-    } finally {
-      span.end();
-    }
+    return runWithDbTelemetrySpanAsync(
+      tracer,
+      dbTelemetryPolicy,
+      "PostgresSchemaDbUtilsExecSQL",
+      context,
+      async (span) => {
+        let targetPool: Pool | null = null;
+        try {
+          targetPool = useSchemaPool ? this.schemaPool : this.runtimePool;
+          if (!targetPool) {
+            throw new Error(
+              `Pool not initialized${useSchemaPool ? ` for schema: ${this.schemaName}` : ""}`,
+            );
+          }
+          setDbSpanAttributes(span, sql);
+          const result = await targetPool.query(sql, params);
+          span.setAttributes({ "db.rows_affected": result.rowCount || 0 });
+          return result.rowCount || 0;
+        } catch (error) {
+          span.setStatus({
+            code: SpanStatusCode.ERROR,
+            message: (error as Error).message,
+          });
+          if (targetPool) {
+            this.moduleLogger.error(
+              `[${useSchemaPool ? this.schemaName : "RUNTIME"}] SQL EXEC ERROR: ${sql}`,
+              error as Error,
+            );
+          }
+          throw error;
+        }
+      },
+    );
   }
 
   /**
@@ -519,32 +533,37 @@ export class PostgresSchemaDbUtils {
    * Migration files must not contain their own transaction control statements.
    */
   async execSQLFile(
-    context: Span,
+    context: Span | undefined,
     filename: string,
     useSchemaPool = false,
   ): Promise<void> {
-    const span = tracer.startSpan("PostgresSchemaDbUtilsExecSQLFile", context);
-    let targetPool: Pool | null = null;
-    try {
-      targetPool = useSchemaPool ? this.schemaPool : this.runtimePool;
-      if (!targetPool) {
-        throw new Error(
-          `Pool not initialized${useSchemaPool ? ` for schema: ${this.schemaName}` : ""}`,
-        );
-      }
-      const sql = (await fs.readFile(filename)).toString();
-      setDbSpanAttributes(span, sql);
-      span.setAttributes({ "db.sql.file": filename });
-      await targetPool.query(sql);
-    } catch (error) {
-      span.setStatus({
-        code: SpanStatusCode.ERROR,
-        message: (error as Error).message,
-      });
-      throw error;
-    } finally {
-      span.end();
-    }
+    await runWithDbTelemetrySpanAsync(
+      tracer,
+      dbTelemetryPolicy,
+      "PostgresSchemaDbUtilsExecSQLFile",
+      context,
+      async (span) => {
+        let targetPool: Pool | null = null;
+        try {
+          targetPool = useSchemaPool ? this.schemaPool : this.runtimePool;
+          if (!targetPool) {
+            throw new Error(
+              `Pool not initialized${useSchemaPool ? ` for schema: ${this.schemaName}` : ""}`,
+            );
+          }
+          const sql = (await fs.readFile(filename)).toString();
+          setDbSpanAttributes(span, sql);
+          span.setAttributes({ "db.sql.file": filename });
+          await targetPool.query(sql);
+        } catch (error) {
+          span.setStatus({
+            code: SpanStatusCode.ERROR,
+            message: (error as Error).message,
+          });
+          throw error;
+        }
+      },
+    );
   }
 
   /**
@@ -552,79 +571,94 @@ export class PostgresSchemaDbUtils {
    * @returns Array of row objects.
    */
   async querySQL(
-    context: Span,
+    context: Span | undefined,
     sql: string,
     params: any[] = [],
     useSchemaPool = false,
   ): Promise<any[]> {
-    const span = tracer.startSpan("PostgresSchemaDbUtilsQuerySQL", context);
-    let targetPool: Pool | null = null;
-    try {
-      targetPool = useSchemaPool ? this.schemaPool : this.runtimePool;
-      if (!targetPool) {
-        throw new Error(
-          `Pool not initialized${useSchemaPool ? ` for schema: ${this.schemaName}` : ""}`,
-        );
-      }
-      setDbSpanAttributes(span, sql);
-      const result = await targetPool.query(sql, params);
-      span.setAttributes({ "db.rows_returned": result.rows.length });
-      return result.rows;
-    } catch (error) {
-      span.setStatus({
-        code: SpanStatusCode.ERROR,
-        message: (error as Error).message,
-      });
-      if (targetPool) {
-        this.moduleLogger.error(
-          `[${useSchemaPool ? this.schemaName : "RUNTIME"}] SQL QUERY ERROR: ${sql}`,
-          error as Error,
-        );
-      }
-      throw error;
-    } finally {
-      span.end();
-    }
+    return runWithDbTelemetrySpanAsync(
+      tracer,
+      dbTelemetryPolicy,
+      "PostgresSchemaDbUtilsQuerySQL",
+      context,
+      async (span) => {
+        let targetPool: Pool | null = null;
+        try {
+          targetPool = useSchemaPool ? this.schemaPool : this.runtimePool;
+          if (!targetPool) {
+            throw new Error(
+              `Pool not initialized${useSchemaPool ? ` for schema: ${this.schemaName}` : ""}`,
+            );
+          }
+          setDbSpanAttributes(span, sql);
+          const result = await targetPool.query(sql, params);
+          span.setAttributes({ "db.rows_returned": result.rows.length });
+          return result.rows;
+        } catch (error) {
+          span.setStatus({
+            code: SpanStatusCode.ERROR,
+            message: (error as Error).message,
+          });
+          if (targetPool) {
+            this.moduleLogger.error(
+              `[${useSchemaPool ? this.schemaName : "RUNTIME"}] SQL QUERY ERROR: ${sql}`,
+              error as Error,
+            );
+          }
+          throw error;
+        }
+      },
+    );
   }
 
   /**
    * Run a callback inside a transaction.
    */
   async transaction(
-    context: Span,
+    context: Span | undefined,
     callback: (client: any) => Promise<void>,
     useSchemaPool = false,
   ): Promise<void> {
-    const span = tracer.startSpan("PostgresSchemaDbUtilsTransaction", context);
-    let client: PoolClient | null = null;
-    try {
-      const pool = useSchemaPool ? this.schemaPool : this.runtimePool;
-      if (!pool) {
-        throw new Error(
-          `Pool not initialized${useSchemaPool ? ` for schema: ${this.schemaName}` : ""}`,
-        );
-      }
-      client = await pool.connect();
-      await client.query("BEGIN");
-      await callback(client);
-      await client.query("COMMIT");
-    } catch (error) {
-      if (client) {
-        await client.query("ROLLBACK").catch(() => {
-          // Connection failure: nothing to roll back.
-        });
-        this.moduleLogger.error(
-          `[${useSchemaPool ? this.schemaName : "RUNTIME"}] Transaction rolled back`,
-          error as Error,
-        );
-      }
-      throw error;
-    } finally {
-      if (client) {
-        client.release();
-      }
-      span.end();
-    }
+    await runWithDbTelemetrySpanAsync(
+      tracer,
+      dbTelemetryPolicy,
+      "PostgresSchemaDbUtilsTransaction",
+      context,
+      async (span) => {
+        let client: PoolClient | null = null;
+        try {
+          const pool = useSchemaPool ? this.schemaPool : this.runtimePool;
+          if (!pool) {
+            throw new Error(
+              `Pool not initialized${useSchemaPool ? ` for schema: ${this.schemaName}` : ""}`,
+            );
+          }
+          client = await pool.connect();
+          await client.query("BEGIN");
+          await callback(client);
+          await client.query("COMMIT");
+        } catch (error) {
+          span.setStatus({
+            code: SpanStatusCode.ERROR,
+            message: (error as Error).message,
+          });
+          if (client) {
+            await client.query("ROLLBACK").catch(() => {
+              // Connection failure: nothing to roll back.
+            });
+            this.moduleLogger.error(
+              `[${useSchemaPool ? this.schemaName : "RUNTIME"}] Transaction rolled back`,
+              error as Error,
+            );
+          }
+          throw error;
+        } finally {
+          if (client) {
+            client.release();
+          }
+        }
+      },
+    );
   }
 
   /** Close both the schema pool and the runtime pool. */
@@ -690,6 +724,7 @@ export async function PostgresDbUtilsInit(
   config: PostgresDbConfig,
   sqlDir: string,
 ): Promise<void> {
+  dbTelemetryPolicy = resolveDbTelemetryPolicy(config);
   const span = tracer.startSpan("PostgresDbUtilsInit", context);
   try {
     const previousPool = pool;
@@ -805,22 +840,27 @@ export async function PostgresDbUtilsExecSQL(
   sql: string,
   params: unknown[] = [],
 ): Promise<number> {
-  const span = tracer.startSpan("PostgresDbUtilsExecSQL", context);
-  try {
-    setDbSpanAttributes(span, sql);
-    const result = await requirePool().query(sql, params);
-    span.setAttributes({ "db.rows_affected": result.rowCount || 0 });
-    span.addEvent(`Impacted Rows: ${result.rowCount || 0}`);
-    return result.rowCount || 0;
-  } catch (error) {
-    span.setStatus({
-      code: SpanStatusCode.ERROR,
-      message: (error as Error).message,
-    });
-    throw error;
-  } finally {
-    span.end();
-  }
+  return runWithDbTelemetrySpanAsync(
+    tracer,
+    dbTelemetryPolicy,
+    "PostgresDbUtilsExecSQL",
+    context,
+    async (span) => {
+      try {
+        setDbSpanAttributes(span, sql);
+        const result = await requirePool().query(sql, params);
+        span.setAttributes({ "db.rows_affected": result.rowCount || 0 });
+        span.addEvent(`Impacted Rows: ${result.rowCount || 0}`);
+        return result.rowCount || 0;
+      } catch (error) {
+        span.setStatus({
+          code: SpanStatusCode.ERROR,
+          message: (error as Error).message,
+        });
+        throw error;
+      }
+    },
+  );
 }
 
 /**
@@ -831,21 +871,26 @@ export async function PostgresDbUtilsExecSQLFile(
   context: Span | undefined,
   filename: string,
 ): Promise<void> {
-  const span = tracer.startSpan("PostgresDbUtilsExecSQLFile", context);
-  try {
-    const sql = (await fs.readFile(filename)).toString();
-    setDbSpanAttributes(span, sql);
-    span.setAttributes({ "db.sql.file": filename });
-    await requirePool().query(sql);
-  } catch (error) {
-    span.setStatus({
-      code: SpanStatusCode.ERROR,
-      message: (error as Error).message,
-    });
-    throw error;
-  } finally {
-    span.end();
-  }
+  await runWithDbTelemetrySpanAsync(
+    tracer,
+    dbTelemetryPolicy,
+    "PostgresDbUtilsExecSQLFile",
+    context,
+    async (span) => {
+      try {
+        const sql = (await fs.readFile(filename)).toString();
+        setDbSpanAttributes(span, sql);
+        span.setAttributes({ "db.sql.file": filename });
+        await requirePool().query(sql);
+      } catch (error) {
+        span.setStatus({
+          code: SpanStatusCode.ERROR,
+          message: (error as Error).message,
+        });
+        throw error;
+      }
+    },
+  );
 }
 
 /**
@@ -858,25 +903,30 @@ export async function PostgresDbUtilsQuerySQL(
   params: unknown[] = [],
   debug = false,
 ): Promise<any[]> {
-  const span = tracer.startSpan("PostgresDbUtilsQuerySQL", context);
-  setDbSpanAttributes(span, sql);
-  if (debug) {
-    logger.info(sql);
-  }
-  try {
-    const result = await requirePool().query(sql, params);
-    span.setAttributes({ "db.rows_returned": result.rows.length });
-    return result.rows;
-  } catch (error) {
-    span.setStatus({
-      code: SpanStatusCode.ERROR,
-      message: (error as Error).message,
-    });
-    logger.error(`SQL ERROR: ${sql}`, error as Error, span);
-    throw error;
-  } finally {
-    span.end();
-  }
+  return runWithDbTelemetrySpanAsync(
+    tracer,
+    dbTelemetryPolicy,
+    "PostgresDbUtilsQuerySQL",
+    context,
+    async (span) => {
+      setDbSpanAttributes(span, sql);
+      if (debug) {
+        logger.info(sql);
+      }
+      try {
+        const result = await requirePool().query(sql, params);
+        span.setAttributes({ "db.rows_returned": result.rows.length });
+        return result.rows;
+      } catch (error) {
+        span.setStatus({
+          code: SpanStatusCode.ERROR,
+          message: (error as Error).message,
+        });
+        logger.error(`SQL ERROR: ${sql}`, error as Error, span.span);
+        throw error;
+      }
+    },
+  );
 }
 
 /**
@@ -892,31 +942,37 @@ export async function PostgresDbUtilsTransaction<T>(
   context: Span | undefined,
   callback: (client: PoolClient) => Promise<T>,
 ): Promise<T> {
-  const span = tracer.startSpan("PostgresDbUtilsTransaction", context);
-  let client: PoolClient | null = null;
-  let committed = false;
-  try {
-    client = await requirePool().connect();
-    await client.query("BEGIN");
-    const result = await callback(client);
-    await client.query("COMMIT");
-    committed = true;
-    return result;
-  } catch (error) {
-    if (client && !committed) {
-      await client.query("ROLLBACK").catch(() => {
-        // Connection failure: nothing to roll back.
-      });
-    }
-    span.setStatus({
-      code: SpanStatusCode.ERROR,
-      message: (error as Error).message,
-    });
-    throw error;
-  } finally {
-    client?.release();
-    span.end();
-  }
+  return runWithDbTelemetrySpanAsync(
+    tracer,
+    dbTelemetryPolicy,
+    "PostgresDbUtilsTransaction",
+    context,
+    async (span) => {
+      let client: PoolClient | null = null;
+      let committed = false;
+      try {
+        client = await requirePool().connect();
+        await client.query("BEGIN");
+        const result = await callback(client);
+        await client.query("COMMIT");
+        committed = true;
+        return result;
+      } catch (error) {
+        if (client && !committed) {
+          await client.query("ROLLBACK").catch(() => {
+            // Connection failure: nothing to roll back.
+          });
+        }
+        span.setStatus({
+          code: SpanStatusCode.ERROR,
+          message: (error as Error).message,
+        });
+        throw error;
+      } finally {
+        client?.release();
+      }
+    },
+  );
 }
 
 /**
@@ -930,21 +986,26 @@ export async function PostgresDbUtilsTransaction<T>(
 export async function PostgresDbUtilsTransactionStart(
   context: Span | undefined,
 ): Promise<void> {
-  const span = tracer.startSpan("PostgresDbUtilsTransactionStart", context);
   logger?.warn(
     "PostgresDbUtilsTransactionStart is deprecated: BEGIN may run on a different pooled session than COMMIT and corrupt transaction state; use PostgresDbUtilsTransaction. Removed in 3.0.0.",
   );
-  try {
-    await requirePool().query("BEGIN");
-  } catch (error) {
-    span.setStatus({
-      code: SpanStatusCode.ERROR,
-      message: (error as Error).message,
-    });
-    throw error;
-  } finally {
-    span.end();
-  }
+  await runWithDbTelemetrySpanAsync(
+    tracer,
+    dbTelemetryPolicy,
+    "PostgresDbUtilsTransactionStart",
+    context,
+    async (span) => {
+      try {
+        await requirePool().query("BEGIN");
+      } catch (error) {
+        span.setStatus({
+          code: SpanStatusCode.ERROR,
+          message: (error as Error).message,
+        });
+        throw error;
+      }
+    },
+  );
 }
 
 /**
@@ -956,19 +1017,24 @@ export async function PostgresDbUtilsTransactionStart(
 export async function PostgresDbUtilsTransactionCommit(
   context: Span | undefined,
 ): Promise<void> {
-  const span = tracer.startSpan("PostgresDbUtilsTransactionCommit", context);
   logger?.warn(
     "PostgresDbUtilsTransactionCommit is deprecated: COMMIT may run on a different pooled session than BEGIN and corrupt transaction state; use PostgresDbUtilsTransaction. Removed in 3.0.0.",
   );
-  try {
-    await requirePool().query("COMMIT");
-  } catch (error) {
-    span.setStatus({
-      code: SpanStatusCode.ERROR,
-      message: (error as Error).message,
-    });
-    throw error;
-  } finally {
-    span.end();
-  }
+  await runWithDbTelemetrySpanAsync(
+    tracer,
+    dbTelemetryPolicy,
+    "PostgresDbUtilsTransactionCommit",
+    context,
+    async (span) => {
+      try {
+        await requirePool().query("COMMIT");
+      } catch (error) {
+        span.setStatus({
+          code: SpanStatusCode.ERROR,
+          message: (error as Error).message,
+        });
+        throw error;
+      }
+    },
+  );
 }

@@ -8,6 +8,7 @@ import {
   DbUtilsWithLock,
   convertToPostgresPlaceholders,
 } from "../DbUtils";
+import { startParentedSpan } from "../DbTelemetry";
 import { User } from "./User";
 
 let tracer: StandardTracer;
@@ -63,7 +64,7 @@ export async function UsersDataGetLive(
   context: Span | undefined,
   id: string,
 ): Promise<User | null> {
-  const span = tracer.startSpan("UsersDataGetLive", context);
+  const span = startParentedSpan(tracer, "UsersDataGetLive", context);
   try {
     let usersRaw: any[];
     if (liveUserTokenVersionSupported === false) {
@@ -94,7 +95,7 @@ export async function UsersDataGetLive(
     }
     return null;
   } finally {
-    span.end();
+    span?.end();
   }
 }
 

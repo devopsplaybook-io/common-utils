@@ -66,6 +66,8 @@ describe("ConfigBase", () => {
     delete process.env.DATABASE_SQLITE_JOURNAL_MODE;
     delete process.env.DATABASE_SQLITE_BUSY_TIMEOUT_MS;
     delete process.env.DATABASE_SQLITE_FOREIGN_KEYS;
+    delete process.env.DB_TELEMETRY_MODE;
+    delete process.env.DB_TELEMETRY_SLOW_THRESHOLD_MS;
   });
 
   it("should initialise with default values", () => {
@@ -128,6 +130,32 @@ describe("ConfigBase", () => {
     expect(config.DATABASE_SQLITE_JOURNAL_MODE).toBe("wal");
     expect(config.DATABASE_SQLITE_BUSY_TIMEOUT_MS).toBe(2500);
     expect(config.DATABASE_SQLITE_FOREIGN_KEYS).toBe(true);
+  });
+
+  it("should default DB telemetry to parented mode with a 50 ms slow threshold", () => {
+    const config = new TestConfig(configPath);
+    expect(config.DB_TELEMETRY_MODE).toBe("parented");
+    expect(config.DB_TELEMETRY_SLOW_THRESHOLD_MS).toBe(50);
+  });
+
+  it("should load the DB telemetry settings from the environment", async () => {
+    process.env.DB_TELEMETRY_MODE = "off";
+    process.env.DB_TELEMETRY_SLOW_THRESHOLD_MS = "120";
+    const config = new TestConfig(configPath);
+    await config.reload();
+    expect(config.DB_TELEMETRY_MODE).toBe("off");
+    expect(config.DB_TELEMETRY_SLOW_THRESHOLD_MS).toBe(120);
+  });
+
+  it("should load the DB telemetry settings from config.json", async () => {
+    fse.writeJsonSync(configPath, {
+      DB_TELEMETRY_MODE: "all",
+      DB_TELEMETRY_SLOW_THRESHOLD_MS: 0,
+    });
+    const config = new TestConfig(configPath);
+    await config.reload();
+    expect(config.DB_TELEMETRY_MODE).toBe("all");
+    expect(config.DB_TELEMETRY_SLOW_THRESHOLD_MS).toBe(0);
   });
 
   it("should default BCRYPT_ROUNDS to 10 and load it from the environment", async () => {

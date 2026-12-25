@@ -168,19 +168,39 @@ await config.reload();
 | `DATABASE_SQLITE_JOURNAL_MODE`                     | `""` (SQLite default)                                            | No                                  |
 | `DATABASE_SQLITE_BUSY_TIMEOUT_MS`                  | `0` (driver default)                                             | No                                  |
 | `DATABASE_SQLITE_FOREIGN_KEYS`                     | `true`                                                           | No                                  |
+| `DB_TELEMETRY_MODE`                                | `"parented"` (`all`, `parented`, `off`)                          | No                                  |
+| `DB_TELEMETRY_SLOW_THRESHOLD_MS`                   | `50`                                                             | No                                  |
 | All `OPENTELEMETRY_COLLECTOR_*` fields             | Various                                                          | No (except `_AUTHORIZATION_HEADER`) |
 
 `VERSION` is detected from the library's own `package.json` (correct also for the published layout, read once per process) and can be overridden like any other field via the `VERSION` environment variable or the config file. `SERVICE_ID` can be overridden the same way. Values loaded from the environment or the config file are coerced to the type of the default value (numbers, booleans, arrays), so `"DATABASE_POSTGRES_PORT": "5433"` in `config.json` is applied as the number `5433`. Boolean strings are case-insensitive (`true/false`, `1/0`, `yes/no`); an invalid number, boolean or JSON value rejects `reload()` with an explicit error instead of silently keeping a string or disabling a feature. Re-registering an existing field through `addConfigField` merges aliases, never drops its `sensitive` flag, and makes its current value the new default. Defaults are captured from the instance on the first `reload()`, after the subclass field initializers have run, so a subclass overriding a base field (for example a longer `JWT_VALIDITY_DURATION`) keeps its declared default. **Pitfall**: with common-utils `<= 2.9.2` that capture did not exist — the base constructor registered `JWT_VALIDITY_DURATION` (and every other field) with its library default before the subclass field initializer ran, and `reload()` restored it, so a subclass override was silently discarded unless the subclass re-registered the field with `addConfigField` after assignment. From 2.10.1 the override is honoured; re-registering remains harmless and is the safest habit. Renewal thresholds must always stay below the token lifetime. A config file that exists but cannot be read or parsed is logged (a missing file is normal and stays silent). An unsupported `DATABASE_TYPE` makes `DbUtilsInit` reject with an explicit error.
 
 `reload()` starts every field from its registered default and then overlays the environment and the config file, so a value that disappears (environment variable unset, key removed from `config.json`, or a temporary override reverted) is restored to the default instead of lingering in memory — and the `(from defaults)` log line then reports the actual value and source. Array and object defaults are deep-cloned on every reload, so mutating a live config value never leaks into a later reload. A `runtimeManaged` field (declared with `addConfigField({ field, runtimeManaged: true })`) is the exception: when neither layer provides a value, a non-empty value already set at runtime is kept and logged as `(from runtime)`; this is how the DB-managed `JWT_KEY` survives a config reload instead of being reset (a new non-empty environment/config value still wins, and a restart re-runs `AuthInit`).
 
+`reload()` coerces values by the type of the default, so `DB_TELEMETRY_SLOW_THRESHOLD_MS` is parsed as a number and `DB_TELEMETRY_MODE` stays lowercase text; the two DB telemetry fields are validated in `SqlDbUtilsInit` / `PostgresDbUtilsInit` and an invalid mode or negative/non-numeric threshold rejects startup with an explicit error (see [DB Telemetry Policy](#db-telemetry-policy)).
+
 `JWT_KEY` defaults to an empty string, which means **DB-managed**: `AuthInit` loads the key from `metadata.auth_token` and generates/persists one when absent. A non-empty value from the environment or the config file always takes precedence and is never written to the database (see the auth section for precedence and rotation). `JWT_KEY` is runtime-managed: a config reload never clears the key resolved at startup unless the environment or config file provides a new non-empty value, so replaying a config file cannot log every user out.
 
 ---
 
+#### DB Telemetry Policy
+
+Database calls follow the `DB_TELEMETRY_MODE` setting resolved by `SqlDbUtilsInit`, `PostgresDbUtilsInit` and `PostgresSchemaDbUtils.initSchema` (validated by `resolveDbTelemetryPolicy` in `DbTelemetry`):
+
+| Mode                 | Behaviour                                                                                                                                                                                                                                                                                     |
+| -------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `parented` (default) | An eager child span is created when the caller passes a parent span or a span is active in the current OTel context. Parentless calls (background jobs, startup helpers) run without a span; a **backdated** root span is emitted only when the call takes at least `DB_TELEMETRY_SLOW_THRESHOLD_MS` (default `50` ms) or throws (ERROR status). |
+| `all`                | Every call gets a span, parented to the supplied span/context when there is one (the historical behaviour).                                                                                                                                                                                  |
+| `off`                | No DB span is ever created (errors are still logged by the modules that log them).                                                                                                                                                                                                          |
+
+The rule applies to `SqlDbUtilsExecSQL` / `SqlDbUtilsQuerySQL` / `SqlDbUtilsExecSQLFile`, the functional `PostgresDbUtils*` helpers (including the deprecated transaction helpers) and `PostgresSchemaDbUtils.execSQL` / `execSQLFile` / `querySQL` / `transaction`. Init and migration spans (`SqlDbUtilsInit`, `PostgresDbUtilsInit`, `initSchema`) stay eager. New server processes therefore create no DB root traces for fast polling, health checks or background sweeps while slow or failing queries remain visible with their original start time and the buffered `db.*` attributes/events.
+
+`runWithDeferredSpan(tracer, name, fn, { isInteresting?, slowThresholdMs?, attributes? })` (and its async variant `runWithDeferredSpanAsync`) exposes the same pattern for non-DB background work: `fn` receives `undefined` as span, and a backdated root span is emitted only when `isInteresting(result)` is true, the call takes at least `slowThresholdMs` (default `100` ms) or it throws (ERROR status plus `recordException`).
+
+Authentication helpers parent their span to the request span (`OTelRequestSpan(req)`): `AuthGetLiveUser` and `AuthResolveApiToken` only create a child span when the request carries one, so token/JWT resolution never produces a standalone root trace.
+
 #### `SqlDbUtils` -- SQLite Database Access
 
-Synchronous database operations using `better-sqlite3`, with OTel tracing on every call.
+Synchronous database operations using `better-sqlite3`. Reads and writes follow the [DB telemetry policy](#db-telemetry-policy) (by default an eager span only with a parent, otherwise a backdated span for slow or failing calls); `SqlDbUtilsInit` and its migration spans are always traced.
 
 ```ts
 import {
@@ -230,7 +250,7 @@ Optional SQLite pragmas are applied when the database is opened:
 
 #### `PostgresDbUtils` -- PostgreSQL Database Access
 
-Async (Promise-based) database operations using `pg.Pool`, with OTel tracing.
+Async (Promise-based) database operations using `pg.Pool`. Operations follow the [DB telemetry policy](#db-telemetry-policy); `PostgresDbUtilsInit` and migration spans are always eager.
 
 | Export                             | Signature                      | Description                                                                           |
 | ---------------------------------- | ------------------------------ | ------------------------------------------------------------------------------------- |
@@ -249,6 +269,8 @@ Pool defaults: `max: 20`, `idleTimeoutMillis: 30000`, `connectionTimeoutMillis: 
 ---
 
 #### `PostgresSchemaDbUtils` -- Multi-Schema PostgreSQL Access
+
+`initSchema` resolves the DB telemetry policy from its config; `execSQL`, `execSQLFile`, `querySQL` and `transaction` accept an optional span (`Span | undefined`) and follow the [DB telemetry policy](#db-telemetry-policy).
 
 Class-based PostgreSQL utility that manages per-schema connection pools (used during migrations) and an optional shared runtime pool (used for application queries). Ideal for multi-schema setups where each module owns its own schema.
 

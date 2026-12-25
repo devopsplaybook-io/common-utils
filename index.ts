@@ -4,6 +4,8 @@ export * from "./src/DbUtils";
 export * from "./src/DbUtilsNoTelemetry";
 export * from "./src/SqlDbUtils";
 export * from "./src/PostgresDbUtils";
+export * from "./src/DbTelemetry";
+export * from "./src/DeferredSpan";
 export * from "./src/Notifications";
 export * from "./src/LLM";
 export * from "./src/HttpError";

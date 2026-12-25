@@ -7,11 +7,18 @@ import {
   StandardLogger,
   ModuleLogger,
 } from "@devopsplaybook.io/otel-utils";
+import {
+  DB_TELEMETRY_DEFAULT_POLICY,
+  DbTelemetryConfig,
+  DbTelemetryPolicy,
+  resolveDbTelemetryPolicy,
+  runWithDbTelemetrySpan,
+} from "./DbTelemetry";
 
 /**
  * Configuration subset required by the SQLite module.
  */
-export interface SqlDbConfig {
+export interface SqlDbConfig extends DbTelemetryConfig {
   DATA_DIR: string;
   /**
    * Journal mode applied at open (`wal` recommended for concurrent readers).
@@ -42,6 +49,7 @@ const SQLITE_JOURNAL_MODES = [
 let database: Database.Database;
 let tracer: StandardTracer;
 let logger: ModuleLogger;
+let dbTelemetryPolicy: DbTelemetryPolicy = { ...DB_TELEMETRY_DEFAULT_POLICY };
 
 /**
  * Compiled statements are cached: `better-sqlite3` has no internal cache and
@@ -152,6 +160,7 @@ export async function SqlDbUtilsInit(
   config: SqlDbConfig,
   sqlDir: string,
 ): Promise<void> {
+  dbTelemetryPolicy = resolveDbTelemetryPolicy(config);
   const span = tracer.startSpan("SqlDbUtilsInit", context);
   try {
     await fs.ensureDir(config.DATA_DIR);
@@ -225,47 +234,60 @@ export function SqlDbUtilsExecSQL(
   sql: string,
   params: unknown[] = [],
 ): number {
-  const span = tracer.startSpan("SqlDbUtilsExecSQL", context);
-  try {
-    span.setAttributes({
-      "db.system": "sqlite",
-      "db.statement": truncateDbStatement(sql),
-    });
-    const stmt = prepareCached(sql);
-    const result = stmt.run(params);
-    span.setAttributes({ "db.rows_affected": result.changes });
-    span.addEvent(`Impacted Rows: ${result.changes}`);
-    return result.changes;
-  } catch (error) {
-    const err = error as Error;
-    span.setStatus({ code: SpanStatusCode.ERROR, message: err.message });
-    throw error;
-  } finally {
-    span.end();
-  }
+  return runWithDbTelemetrySpan(
+    tracer,
+    dbTelemetryPolicy,
+    "SqlDbUtilsExecSQL",
+    context,
+    (span) => {
+      try {
+        span.setAttributes({
+          "db.system": "sqlite",
+          "db.statement": truncateDbStatement(sql),
+        });
+        const stmt = prepareCached(sql);
+        const result = stmt.run(params);
+        span.setAttributes({ "db.rows_affected": result.changes });
+        span.addEvent(`Impacted Rows: ${result.changes}`);
+        return result.changes;
+      } catch (error) {
+        const err = error as Error;
+        span.setStatus({ code: SpanStatusCode.ERROR, message: err.message });
+        throw error;
+      }
+    },
+  );
 }
 
 /**
  * Execute an entire SQL file (used for migrations).
  * Migration files must not contain their own transaction control statements.
  */
-export function SqlDbUtilsExecSQLFile(context: Span, filename: string): void {
-  const span = tracer.startSpan("SqlDbUtilsExecSQLFile", context);
-  try {
-    const sql = fs.readFileSync(filename).toString();
-    span.setAttributes({
-      "db.system": "sqlite",
-      "db.statement": truncateDbStatement(sql),
-      "db.sql.file": filename,
-    });
-    database.exec(sql);
-  } catch (error) {
-    const err = error as Error;
-    span.setStatus({ code: SpanStatusCode.ERROR, message: err.message });
-    throw error;
-  } finally {
-    span.end();
-  }
+export function SqlDbUtilsExecSQLFile(
+  context: Span | undefined,
+  filename: string,
+): void {
+  runWithDbTelemetrySpan(
+    tracer,
+    dbTelemetryPolicy,
+    "SqlDbUtilsExecSQLFile",
+    context,
+    (span) => {
+      try {
+        const sql = fs.readFileSync(filename).toString();
+        span.setAttributes({
+          "db.system": "sqlite",
+          "db.statement": truncateDbStatement(sql),
+          "db.sql.file": filename,
+        });
+        database.exec(sql);
+      } catch (error) {
+        const err = error as Error;
+        span.setStatus({ code: SpanStatusCode.ERROR, message: err.message });
+        throw error;
+      }
+    },
+  );
 }
 
 /**
@@ -278,24 +300,29 @@ export function SqlDbUtilsQuerySQL(
   params: unknown[] = [],
   debug = false,
 ): any[] {
-  const span = tracer.startSpan("SqlDbUtilsQuerySQL", context);
-  span.setAttributes({
-    "db.system": "sqlite",
-    "db.statement": truncateDbStatement(sql),
-  });
-  if (debug) {
-    logger.info(sql);
-  }
-  try {
-    const stmt = prepareCached(sql);
-    const rows = stmt.all(params);
-    span.setAttributes({ "db.rows_returned": rows.length });
-    return rows;
-  } catch (error) {
-    const err = error as Error;
-    span.setStatus({ code: SpanStatusCode.ERROR, message: err.message });
-    throw error;
-  } finally {
-    span.end();
-  }
+  return runWithDbTelemetrySpan(
+    tracer,
+    dbTelemetryPolicy,
+    "SqlDbUtilsQuerySQL",
+    context,
+    (span) => {
+      span.setAttributes({
+        "db.system": "sqlite",
+        "db.statement": truncateDbStatement(sql),
+      });
+      if (debug) {
+        logger.info(sql);
+      }
+      try {
+        const stmt = prepareCached(sql);
+        const rows = stmt.all(params);
+        span.setAttributes({ "db.rows_returned": rows.length });
+        return rows;
+      } catch (error) {
+        const err = error as Error;
+        span.setStatus({ code: SpanStatusCode.ERROR, message: err.message });
+        throw error;
+      }
+    },
+  );
 }

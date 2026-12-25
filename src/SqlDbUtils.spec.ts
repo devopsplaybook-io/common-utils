@@ -6,17 +6,21 @@ import * as SqlDbUtilsModule from "./SqlDbUtils";
 
 const mockSpans: any[] = [];
 const mockTracer = {
-  startSpan: jest.fn((name: string) => {
-    const span = {
-      name,
-      end: jest.fn(),
-      addEvent: jest.fn(),
-      setAttributes: jest.fn(),
-      setStatus: jest.fn(),
-    };
-    mockSpans.push(span);
-    return span;
-  }),
+  startSpan: jest.fn(
+    (name: string, parentContext?: unknown, options?: unknown) => {
+      const span = {
+        name,
+        parentContext,
+        options,
+        end: jest.fn(),
+        addEvent: jest.fn(),
+        setAttributes: jest.fn(),
+        setStatus: jest.fn(),
+      };
+      mockSpans.push(span);
+      return span;
+    },
+  ),
 } as unknown as StandardTracer;
 
 const mockModuleLogger = { info: jest.fn(), warn: jest.fn(), error: jest.fn() };
@@ -62,7 +66,7 @@ function initDb(
 ): Promise<void> {
   return SqlDbUtilsModule.SqlDbUtilsInit(
     undefined as never,
-    { DATA_DIR: dataDir, ...overrides },
+    { DATA_DIR: dataDir, DB_TELEMETRY_MODE: "all", ...overrides },
     sqlDir,
   );
 }
@@ -502,6 +506,197 @@ describe("SqlDbUtilsInit pragmas", () => {
     await expect(
       initDb({ DATABASE_SQLITE_BUSY_TIMEOUT_MS: -1 }),
     ).rejects.toThrow("Invalid DATABASE_SQLITE_BUSY_TIMEOUT_MS: -1");
+    closeCurrentDb();
+  });
+});
+
+describe("SqlDbUtils DB telemetry policy", () => {
+  describe("parented (default)", () => {
+    beforeEach(async () => {
+      writeMigrations(migrationSet(1));
+      await initDb({ DB_TELEMETRY_MODE: "parented" });
+      mockSpans.length = 0;
+    });
+
+    it("emits no span for a fast query without a parent", () => {
+      const rows = SqlDbUtilsModule.SqlDbUtilsQuerySQL(
+        undefined,
+        "SELECT 1 AS one",
+      );
+      expect(rows).toEqual([{ one: 1 }]);
+      expect(mockSpans).toHaveLength(0);
+    });
+
+    it("emits no span for fast exec and file exec without a parent", () => {
+      const filename = path.join(sqlDir, "fast.sql");
+      nodeFs.writeFileSync(
+        filename,
+        "INSERT INTO applied_log (version) VALUES (50);",
+      );
+      const changes = SqlDbUtilsModule.SqlDbUtilsExecSQL(
+        undefined,
+        "INSERT INTO applied_log (version) VALUES (?)",
+        [49],
+      );
+      SqlDbUtilsModule.SqlDbUtilsExecSQLFile(undefined, filename);
+      expect(changes).toBe(1);
+      expect(mockSpans).toHaveLength(0);
+    });
+
+    it("creates an eager child span when a parent context is supplied", () => {
+      const parent = { name: "request" };
+      SqlDbUtilsModule.SqlDbUtilsQuerySQL(parent as never, "SELECT 1 AS one");
+      expect(mockSpans).toHaveLength(1);
+      expect(mockSpans[0].name).toBe("SqlDbUtilsQuerySQL");
+      expect(mockSpans[0].parentContext).toBe(parent);
+      expect(mockSpans[0].options).toBeUndefined();
+      expect(allSpansEnded()).toBe(true);
+    });
+
+    it("emits a backdated root span when the operation is slow", async () => {
+      await initDb({
+        DB_TELEMETRY_MODE: "parented",
+        DB_TELEMETRY_SLOW_THRESHOLD_MS: 0,
+      });
+      mockSpans.length = 0;
+
+      const before = Date.now();
+      SqlDbUtilsModule.SqlDbUtilsQuerySQL(undefined, "SELECT 1 AS one");
+
+      expect(mockSpans).toHaveLength(1);
+      const span = mockSpans[0];
+      expect(span.name).toBe("SqlDbUtilsQuerySQL");
+      expect(span.parentContext).toBeUndefined();
+      expect(span.options?.startTime).toBeInstanceOf(Date);
+      expect(span.options.startTime.getTime()).toBeGreaterThanOrEqual(before - 5);
+      expect(span.options.startTime.getTime()).toBeLessThanOrEqual(Date.now());
+      const attributes: Record<string, unknown> = {};
+      for (const call of span.setAttributes.mock.calls) {
+        Object.assign(attributes, call[0]);
+      }
+      expect(attributes).toEqual(
+        expect.objectContaining({
+          "db.system": "sqlite",
+          "db.statement": "SELECT 1 AS one",
+          "db.rows_returned": 1,
+        }),
+      );
+      expect(allSpansEnded()).toBe(true);
+    });
+
+    it("emits a backdated error span for a failing query (and rethrows)", () => {
+      const before = Date.now();
+      expect(() =>
+        SqlDbUtilsModule.SqlDbUtilsQuerySQL(
+          undefined,
+          "SELECT * FROM missing_table",
+        ),
+      ).toThrow("missing_table");
+
+      expect(mockSpans).toHaveLength(1);
+      const span = mockSpans[0];
+      expect(span.name).toBe("SqlDbUtilsQuerySQL");
+      expect(span.parentContext).toBeUndefined();
+      expect(span.options?.startTime).toBeInstanceOf(Date);
+      expect(span.options.startTime.getTime()).toBeGreaterThanOrEqual(before - 5);
+      expect(span.setAttributes).toHaveBeenCalledWith(
+        expect.objectContaining({
+          "db.system": "sqlite",
+          "db.statement": "SELECT * FROM missing_table",
+        }),
+      );
+      expect(span.setStatus).toHaveBeenCalledWith(
+        expect.objectContaining({
+          code: expect.any(Number),
+          message: expect.stringContaining("missing_table"),
+        }),
+      );
+      expect(allSpansEnded()).toBe(true);
+    });
+
+    it("emits a backdated error span for a failing exec and file exec", () => {
+      const filename = path.join(sqlDir, "broken.sql");
+      nodeFs.writeFileSync(filename, "INSERT INTO missing_table VALUES (1);");
+
+      expect(() =>
+        SqlDbUtilsModule.SqlDbUtilsExecSQL(
+          undefined,
+          "INSERT INTO missing_table VALUES (1)",
+        ),
+      ).toThrow("missing_table");
+      expect(() =>
+        SqlDbUtilsModule.SqlDbUtilsExecSQLFile(undefined, filename),
+      ).toThrow("missing_table");
+
+      const names = mockSpans.map((span) => span.name);
+      expect(names).toEqual([
+        "SqlDbUtilsExecSQL",
+        "SqlDbUtilsExecSQLFile",
+      ]);
+      for (const span of mockSpans) {
+        expect(span.options?.startTime).toBeInstanceOf(Date);
+        expect(span.setStatus).toHaveBeenCalledWith(
+          expect.objectContaining({
+            message: expect.stringContaining("missing_table"),
+          }),
+        );
+      }
+      expect(allSpansEnded()).toBe(true);
+    });
+  });
+
+  describe("off", () => {
+    beforeEach(async () => {
+      writeMigrations(migrationSet(1));
+      await initDb({ DB_TELEMETRY_MODE: "off" });
+      mockSpans.length = 0;
+    });
+
+    it("never creates spans, even with a parent or on failure", () => {
+      const parent = { name: "request" };
+      SqlDbUtilsModule.SqlDbUtilsQuerySQL(parent as never, "SELECT 1 AS one");
+      expect(() =>
+        SqlDbUtilsModule.SqlDbUtilsExecSQL(
+          undefined,
+          "INSERT INTO missing_table VALUES (1)",
+        ),
+      ).toThrow("missing_table");
+      expect(mockSpans).toHaveLength(0);
+    });
+
+    it("still executes statements and logs debug SQL", () => {
+      mockModuleLogger.info.mockClear();
+      SqlDbUtilsModule.SqlDbUtilsExecSQL(
+        undefined,
+        "INSERT INTO applied_log (version) VALUES (?)",
+        [77],
+      );
+      expect(appliedVersions()).toEqual([1, 77]);
+      SqlDbUtilsModule.SqlDbUtilsQuerySQL(
+        undefined,
+        "SELECT 1 AS one",
+        [],
+        true,
+      );
+      expect(mockModuleLogger.info).toHaveBeenCalledWith("SELECT 1 AS one");
+      expect(mockSpans).toHaveLength(0);
+    });
+
+  });
+
+  it("rejects an invalid DB_TELEMETRY_MODE", async () => {
+    writeMigrations({ "init-0000.sql": MIGRATION_0000 });
+    await expect(
+      initDb({ DB_TELEMETRY_MODE: "sometimes" as never }),
+    ).rejects.toThrow("Invalid DB_TELEMETRY_MODE: sometimes");
+    closeCurrentDb();
+  });
+
+  it("rejects a negative DB_TELEMETRY_SLOW_THRESHOLD_MS", async () => {
+    writeMigrations({ "init-0000.sql": MIGRATION_0000 });
+    await expect(
+      initDb({ DB_TELEMETRY_SLOW_THRESHOLD_MS: -1 }),
+    ).rejects.toThrow("Invalid DB_TELEMETRY_SLOW_THRESHOLD_MS: -1");
     closeCurrentDb();
   });
 });
