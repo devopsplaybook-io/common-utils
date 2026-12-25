@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from "crypto";
 import { StandardTracer } from "@devopsplaybook.io/otel-utils";
+import { OTelRequestSpan } from "@devopsplaybook.io/otel-utils-fastify";
 import type { Span } from "@opentelemetry/sdk-trace";
 import * as jwt from "jsonwebtoken";
 import { DbUtilsExecSQL, DbUtilsQuerySQL, DbUtilsWithLock } from "../DbUtils";
@@ -434,10 +435,13 @@ function loadLiveUser(req: any, info: any): Promise<User | null> {
     if (!info?.userId) {
       req._authLiveUserPromise = Promise.resolve(null);
     } else {
-      const span = tracer.startSpan("AuthGetLiveUser");
+      const parent = OTelRequestSpan(req);
+      const span = parent
+        ? tracer.startSpan("AuthGetLiveUser", parent)
+        : undefined;
       req._authLiveUserPromise = Promise.resolve(
         UsersDataGetLive(span, info.userId),
-      ).finally(() => span.end());
+      ).finally(() => span?.end());
     }
   }
   return req._authLiveUserPromise;
@@ -510,7 +514,10 @@ async function resolveApiToken(req: any, token: string): Promise<any | null> {
   if (isKnownRejectedCredential(tokenHash)) {
     return null;
   }
-  const span = tracer.startSpan("AuthResolveApiToken");
+  const parent = OTelRequestSpan(req);
+  const span = parent
+    ? tracer.startSpan("AuthResolveApiToken", parent)
+    : undefined;
   try {
     const apiToken = await UsersApiTokensDataGetByTokenHash(span, tokenHash);
     if (!apiToken) {
@@ -551,7 +558,7 @@ async function resolveApiToken(req: any, token: string): Promise<any | null> {
       scopes: user.role === "admin" ? [...User.ALL_SCOPES] : user.scopes,
     };
   } finally {
-    span.end();
+    span?.end();
   }
 }
 

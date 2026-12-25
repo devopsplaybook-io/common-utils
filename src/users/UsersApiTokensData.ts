@@ -5,6 +5,7 @@ import {
 } from "@devopsplaybook.io/otel-utils";
 import type { Span } from "@opentelemetry/sdk-trace";
 import { DbUtilsExecSQL, DbUtilsQuerySQL } from "../DbUtils";
+import { startParentedSpan } from "../DbTelemetry";
 import { UserApiToken } from "./UserApiToken";
 
 let tracer: StandardTracer;
@@ -111,7 +112,11 @@ export async function UsersApiTokensDataGetByTokenHash(
   context: Span | undefined,
   tokenHash: string,
 ): Promise<UserApiToken | null> {
-  const span = tracer.startSpan("UsersApiTokensDataGetByTokenHash", context);
+  const span = startParentedSpan(
+    tracer,
+    "UsersApiTokensDataGetByTokenHash",
+    context,
+  );
   try {
     const tokensRaw = await DbUtilsQuerySQL(
       span,
@@ -123,7 +128,7 @@ export async function UsersApiTokensDataGetByTokenHash(
     }
     return null;
   } finally {
-    span.end();
+    span?.end();
   }
 }
 
@@ -323,14 +328,18 @@ export async function UsersApiTokensDataSetLastUsed(
   if (!(await UsersApiTokensDataSupportsOptionalColumns(context))) {
     return;
   }
-  const span = tracer.startSpan("UsersApiTokensDataSetLastUsed", context);
+  const span = startParentedSpan(
+    tracer,
+    "UsersApiTokensDataSetLastUsed",
+    context,
+  );
   try {
     await DbUtilsExecSQL(span, SQL_QUERIES.UPDATE_TOKEN_LAST_USED, [
       lastUsedAt,
       id,
     ]);
   } finally {
-    span.end();
+    span?.end();
   }
 }
 

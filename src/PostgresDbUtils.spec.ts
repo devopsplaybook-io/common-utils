@@ -52,18 +52,21 @@ const mockClient = {
 
 const mockSpans: any[] = [];
 const mockTracer = {
-  startSpan: jest.fn((name: string, context?: unknown) => {
-    const span = {
-      name,
-      parentContext: context,
-      end: jest.fn(),
-      setStatus: jest.fn(),
-      setAttributes: jest.fn(),
-      addEvent: jest.fn(),
-    };
-    mockSpans.push(span);
-    return span;
-  }),
+  startSpan: jest.fn(
+    (name: string, context?: unknown, options?: unknown) => {
+      const span = {
+        name,
+        parentContext: context,
+        options,
+        end: jest.fn(),
+        setStatus: jest.fn(),
+        setAttributes: jest.fn(),
+        addEvent: jest.fn(),
+      };
+      mockSpans.push(span);
+      return span;
+    },
+  ),
 } as unknown as StandardTracer;
 
 const mockModuleLogger = { info: jest.fn(), warn: jest.fn(), error: jest.fn() };
@@ -78,6 +81,7 @@ function makeConfig(overrides: Partial<PostgresDbConfig> = {}): PostgresDbConfig
     DATABASE_POSTGRES_USER: "user",
     DATABASE_POSTGRES_PASSWORD: "pass",
     DATABASE_POSTGRES_DATABASE: "db",
+    DB_TELEMETRY_MODE: "all",
     ...overrides,
   };
 }
@@ -1032,5 +1036,359 @@ describe("PostgresSchemaDbUtils.initRuntimePool", () => {
     expect(mockCreatedPools[2].end).toHaveBeenCalledTimes(1);
     // The current (third) runtime pool stays open.
     expect(mockCreatedPools[3].end).not.toHaveBeenCalled();
+  });
+});
+
+describe("PostgresDbUtils DB telemetry policy", () => {
+  async function initParented(overrides: Partial<PostgresDbConfig> = {}) {
+    setupFakeMetadataTable([99]);
+    await PostgresDbUtilsInit(
+      undefined as never,
+      makeConfig({ DB_TELEMETRY_MODE: "parented", ...overrides }),
+      "/sql",
+    );
+    mockSpans.length = 0;
+    mockClientQuery.mockClear();
+    mockClientRelease.mockClear();
+    mockModuleLogger.error.mockClear();
+  }
+
+  it("keeps the init span eager in parented mode", async () => {
+    setupFakeMetadataTable([99]);
+    await PostgresDbUtilsInit(
+      undefined as never,
+      makeConfig({ DB_TELEMETRY_MODE: "parented" }),
+      "/sql",
+    );
+
+    const initSpan = mockSpans.find(
+      (span) => span.name === "PostgresDbUtilsInit",
+    );
+    expect(initSpan).toBeDefined();
+    expect(initSpan.parentContext).toBeUndefined();
+    expect(initSpan.options).toBeUndefined();
+    expect(allSpansEnded()).toBe(true);
+  });
+
+  it("rejects an invalid DB_TELEMETRY_MODE", async () => {
+    await expect(
+      PostgresDbUtilsInit(
+        undefined as never,
+        makeConfig({ DB_TELEMETRY_MODE: "sometimes" as never }),
+        "/sql",
+      ),
+    ).rejects.toThrow("Invalid DB_TELEMETRY_MODE: sometimes");
+  });
+
+  it("rejects a negative DB_TELEMETRY_SLOW_THRESHOLD_MS", async () => {
+    await expect(
+      PostgresDbUtilsInit(
+        undefined as never,
+        makeConfig({ DB_TELEMETRY_SLOW_THRESHOLD_MS: -1 }),
+        "/sql",
+      ),
+    ).rejects.toThrow("Invalid DB_TELEMETRY_SLOW_THRESHOLD_MS: -1");
+  });
+
+  describe("parented functional API", () => {
+    beforeEach(async () => {
+      await initParented();
+      functionalPool().query.mockResolvedValue({ rows: [], rowCount: 1 });
+      mockClientQuery.mockResolvedValue({ rows: [], rowCount: 0 });
+    });
+
+    it("emits no spans for fast parentless calls", async () => {
+      await PostgresDbUtilsExecSQL(undefined, "UPDATE t SET c = $1", ["x"]);
+      await PostgresDbUtilsQuerySQL(undefined, "SELECT 1");
+      await PostgresDbUtilsExecSQLFile(undefined, "/sql/x.sql");
+      await PostgresDbUtilsTransaction(undefined, async (client) => {
+        await client.query("SELECT 1", []);
+      });
+      await PostgresDbUtilsTransactionStart(undefined);
+      await PostgresDbUtilsTransactionCommit(undefined);
+
+      expect(mockSpans).toHaveLength(0);
+    });
+
+    it("creates eager child spans when a parent context is supplied", async () => {
+      const parent = { name: "request" };
+
+      await PostgresDbUtilsExecSQL(parent as never, "UPDATE t SET c = $1", [
+        "x",
+      ]);
+      await PostgresDbUtilsQuerySQL(parent as never, "SELECT 1");
+
+      expect(mockSpans.map((span) => span.name)).toEqual([
+        "PostgresDbUtilsExecSQL",
+        "PostgresDbUtilsQuerySQL",
+      ]);
+      for (const span of mockSpans) {
+        expect(span.parentContext).toBe(parent);
+        expect(span.options).toBeUndefined();
+      }
+      expect(allSpansEnded()).toBe(true);
+    });
+
+    it("emits backdated root spans for slow operations", async () => {
+      await initParented({ DB_TELEMETRY_SLOW_THRESHOLD_MS: 0 });
+      functionalPool().query.mockResolvedValue({ rows: [], rowCount: 1 });
+      mockClientQuery.mockResolvedValue({ rows: [], rowCount: 0 });
+      const before = Date.now();
+
+      await PostgresDbUtilsExecSQL(undefined, "UPDATE t SET c = $1", ["x"]);
+      await PostgresDbUtilsQuerySQL(undefined, "SELECT 1");
+      await PostgresDbUtilsExecSQLFile(undefined, "/sql/x.sql");
+      await PostgresDbUtilsTransaction(undefined, async (client) => {
+        await client.query("SELECT 1", []);
+      });
+      await PostgresDbUtilsTransactionStart(undefined);
+      await PostgresDbUtilsTransactionCommit(undefined);
+
+      expect(mockSpans.map((span) => span.name)).toEqual([
+        "PostgresDbUtilsExecSQL",
+        "PostgresDbUtilsQuerySQL",
+        "PostgresDbUtilsExecSQLFile",
+        "PostgresDbUtilsTransaction",
+        "PostgresDbUtilsTransactionStart",
+        "PostgresDbUtilsTransactionCommit",
+      ]);
+      for (const span of mockSpans) {
+        expect(span.parentContext).toBeUndefined();
+        expect(span.options?.startTime).toBeInstanceOf(Date);
+        expect(span.options.startTime.getTime()).toBeGreaterThanOrEqual(
+          before - 5,
+        );
+        expect(span.end).toHaveBeenCalledTimes(1);
+      }
+      expect(allSpansEnded()).toBe(true);
+    });
+
+    it("emits backdated error spans for failing calls", async () => {
+      functionalPool().query.mockRejectedValue(new Error("deadlock detected"));
+      mockReadFile.mockRejectedValue(new Error("ENOENT"));
+      mockClientQuery.mockRejectedValue(new Error("constraint violation"));
+      const before = Date.now();
+
+      await expect(
+        PostgresDbUtilsExecSQL(undefined, "UPDATE t SET c = $1", ["x"]),
+      ).rejects.toThrow("deadlock detected");
+      await expect(
+        PostgresDbUtilsQuerySQL(undefined, "SELECT 1"),
+      ).rejects.toThrow("deadlock detected");
+      await expect(
+        PostgresDbUtilsExecSQLFile(undefined, "/sql/missing.sql"),
+      ).rejects.toThrow("ENOENT");
+      await expect(
+        PostgresDbUtilsTransaction(undefined, async (client) => {
+          await client.query("FAIL", []);
+        }),
+      ).rejects.toThrow("constraint violation");
+      await expect(
+        PostgresDbUtilsTransactionStart(undefined),
+      ).rejects.toThrow("deadlock detected");
+
+      const byName = new Map(mockSpans.map((span) => [span.name, span]));
+      expect([...byName.keys()]).toEqual(
+        expect.arrayContaining([
+          "PostgresDbUtilsExecSQL",
+          "PostgresDbUtilsQuerySQL",
+          "PostgresDbUtilsExecSQLFile",
+          "PostgresDbUtilsTransaction",
+          "PostgresDbUtilsTransactionStart",
+        ]),
+      );
+      for (const span of mockSpans) {
+        expect(span.options?.startTime).toBeInstanceOf(Date);
+        expect(span.options.startTime.getTime()).toBeGreaterThanOrEqual(
+          before - 5,
+        );
+        expect(span.setStatus).toHaveBeenCalledWith(
+          expect.objectContaining({
+            code: expect.any(Number),
+            message: expect.any(String),
+          }),
+        );
+        expect(span.end).toHaveBeenCalledTimes(1);
+      }
+      expect(mockModuleLogger.error).toHaveBeenCalled();
+    });
+  });
+
+  describe("off functional API", () => {
+    beforeEach(async () => {
+      await initParented({ DB_TELEMETRY_MODE: "off" });
+    });
+
+    it("never creates spans and still logs errors", async () => {
+      functionalPool().query.mockRejectedValue(new Error("connection lost"));
+
+      await expect(
+        PostgresDbUtilsQuerySQL({ name: "request" } as never, "SELECT 1"),
+      ).rejects.toThrow("connection lost");
+      await expect(
+        PostgresDbUtilsQuerySQL(undefined, "SELECT 1"),
+      ).rejects.toThrow("connection lost");
+
+      expect(mockSpans).toHaveLength(0);
+      expect(mockModuleLogger.error).toHaveBeenCalledTimes(2);
+    });
+
+    it("still executes writes and returns the row count", async () => {
+      functionalPool().query.mockResolvedValue({ rows: [], rowCount: 3 });
+
+      await expect(
+        PostgresDbUtilsExecSQL(undefined, "UPDATE t SET c = $1", ["x"]),
+      ).resolves.toBe(3);
+      expect(mockSpans).toHaveLength(0);
+    });
+  });
+
+  describe("schema API", () => {
+    beforeEach(async () => {
+      mockReaddir.mockResolvedValue([]);
+      setupFakeMetadataTable([99]);
+      const schemaDb = new PostgresSchemaDbUtils("myschema");
+      await schemaDb.initSchema(
+        undefined as never,
+        makeConfig({ DB_TELEMETRY_MODE: "parented" }),
+        "/sql",
+      );
+      schemaDb.initRuntimePool(
+        makeConfig({ DB_TELEMETRY_MODE: "parented" }),
+      );
+      mockSpans.length = 0;
+      mockClientQuery.mockReset();
+      mockClientQuery.mockResolvedValue({ rows: [], rowCount: 0 });
+      mockClientRelease.mockClear();
+      mockModuleLogger.error.mockClear();
+    });
+
+    function schemaDb(): PostgresSchemaDbUtils {
+      // Fresh instance per call keeps each test independent; pools are re-created.
+      return new PostgresSchemaDbUtils("myschema");
+    }
+
+    it("emits no spans for fast parentless calls", async () => {
+      mockReaddir.mockResolvedValue([]);
+      const db = schemaDb();
+      await db.initSchema(
+        undefined as never,
+        makeConfig({ DB_TELEMETRY_MODE: "parented" }),
+        "/sql",
+      );
+      db.initRuntimePool(makeConfig({ DB_TELEMETRY_MODE: "parented" }));
+      mockSpans.length = 0;
+
+      const runtimePool = mockCreatedPools[mockCreatedPools.length - 1];
+      runtimePool.query.mockResolvedValue({ rows: [], rowCount: 1 });
+      mockClientQuery.mockResolvedValue({ rows: [], rowCount: 0 });
+
+      await db.execSQL(undefined, "UPDATE t SET x = $1", [1]);
+      await db.querySQL(undefined, "SELECT 1");
+      await db.execSQLFile(undefined, "/sql/x.sql", true);
+      await db.transaction(undefined, async (client) => {
+        await client.query("SELECT 1", []);
+      });
+
+      expect(mockSpans).toHaveLength(0);
+      await db.closeAll();
+    });
+
+    it("creates eager child spans with a parent context", async () => {
+      const db = schemaDb();
+      await db.initSchema(
+        undefined as never,
+        makeConfig({ DB_TELEMETRY_MODE: "parented" }),
+        "/sql",
+      );
+      db.initRuntimePool(makeConfig({ DB_TELEMETRY_MODE: "parented" }));
+      mockSpans.length = 0;
+      const runtimePool = mockCreatedPools[mockCreatedPools.length - 1];
+      runtimePool.query.mockResolvedValue({ rows: [], rowCount: 1 });
+
+      const parent = { name: "request" };
+      await db.execSQL(parent as never, "UPDATE t SET x = $1", [1]);
+
+      expect(mockSpans).toHaveLength(1);
+      expect(mockSpans[0].name).toBe("PostgresSchemaDbUtilsExecSQL");
+      expect(mockSpans[0].parentContext).toBe(parent);
+      expect(mockSpans[0].options).toBeUndefined();
+      expect(allSpansEnded()).toBe(true);
+      await db.closeAll();
+    });
+
+    it("emits backdated error spans for failing calls", async () => {
+      const db = schemaDb();
+      await db.initSchema(
+        undefined as never,
+        makeConfig({ DB_TELEMETRY_MODE: "parented" }),
+        "/sql",
+      );
+      db.initRuntimePool(makeConfig({ DB_TELEMETRY_MODE: "parented" }));
+      mockSpans.length = 0;
+      const runtimePool = mockCreatedPools[mockCreatedPools.length - 1];
+      runtimePool.query.mockRejectedValue(new Error("relation does not exist"));
+      mockReadFile.mockRejectedValue(new Error("ENOENT"));
+      mockClientQuery.mockRejectedValue(new Error("constraint violation"));
+      const before = Date.now();
+
+      await expect(
+        db.execSQL(undefined, "UPDATE missing_table SET x = 1"),
+      ).rejects.toThrow("relation does not exist");
+      await expect(
+        db.querySQL(undefined, "SELECT * FROM missing_table"),
+      ).rejects.toThrow("relation does not exist");
+      await expect(
+        db.execSQLFile(undefined, "/sql/missing.sql"),
+      ).rejects.toThrow("ENOENT");
+      await expect(
+        db.transaction(undefined, async () => {
+          throw new Error("constraint violation");
+        }),
+      ).rejects.toThrow("constraint violation");
+
+      expect(mockSpans.map((span) => span.name)).toEqual([
+        "PostgresSchemaDbUtilsExecSQL",
+        "PostgresSchemaDbUtilsQuerySQL",
+        "PostgresSchemaDbUtilsExecSQLFile",
+        "PostgresSchemaDbUtilsTransaction",
+      ]);
+      for (const span of mockSpans) {
+        expect(span.parentContext).toBeUndefined();
+        expect(span.options?.startTime).toBeInstanceOf(Date);
+        expect(span.options.startTime.getTime()).toBeGreaterThanOrEqual(
+          before - 5,
+        );
+        expect(span.setStatus).toHaveBeenCalledWith(
+          expect.objectContaining({
+            code: expect.any(Number),
+            message: expect.any(String),
+          }),
+        );
+        expect(span.end).toHaveBeenCalledTimes(1);
+      }
+      expect(mockModuleLogger.error).toHaveBeenCalled();
+      await db.closeAll();
+    });
+
+    it("emits no spans in off mode even when a parent is supplied", async () => {
+      const db = schemaDb();
+      await db.initSchema(
+        undefined as never,
+        makeConfig({ DB_TELEMETRY_MODE: "off" }),
+        "/sql",
+      );
+      db.initRuntimePool(makeConfig({ DB_TELEMETRY_MODE: "off" }));
+      mockSpans.length = 0;
+      const runtimePool = mockCreatedPools[mockCreatedPools.length - 1];
+      runtimePool.query.mockRejectedValue(new Error("relation does not exist"));
+
+      await expect(
+        db.querySQL({ name: "request" } as never, "SELECT 1"),
+      ).rejects.toThrow("relation does not exist");
+
+      expect(mockSpans).toHaveLength(0);
+      await db.closeAll();
+    });
   });
 });

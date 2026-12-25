@@ -56,6 +56,17 @@ export interface ConfigDatabaseInterface {
   DATABASE_SQLITE_BUSY_TIMEOUT_MS?: number;
   /** Enable SQLite `PRAGMA foreign_keys` (default on, like better-sqlite3). */
   DATABASE_SQLITE_FOREIGN_KEYS?: boolean;
+  /**
+   * DB span emission policy: `"all"`, `"parented"` (default: child spans only
+   * under a parent span, plus backdated root spans for slow/error operations)
+   * or `"off"`.
+   */
+  DB_TELEMETRY_MODE?: "all" | "parented" | "off";
+  /**
+   * In `"parented"` mode, parentless operations slower than this many ms emit
+   * a backdated root span. Default 50 ms.
+   */
+  DB_TELEMETRY_SLOW_THRESHOLD_MS?: number;
 }
 
 /**
@@ -329,6 +340,15 @@ export abstract class ConfigBase implements ConfigCommonInterface {
   public DATABASE_SQLITE_BUSY_TIMEOUT_MS = 0;
   /** Enable SQLite `PRAGMA foreign_keys` (default on, like better-sqlite3). */
   public DATABASE_SQLITE_FOREIGN_KEYS = true;
+  /**
+   * DB span emission policy. `"parented"` (default) emits child spans under a
+   * parent/active span and backdated root spans only for slow or failing
+   * parentless operations; `"all"` restores a span per query; `"off"` disables
+   * DB spans.
+   */
+  public DB_TELEMETRY_MODE: "all" | "parented" | "off" = "parented";
+  /** Parentless operations slower than this many ms emit a root span. */
+  public DB_TELEMETRY_SLOW_THRESHOLD_MS = 50;
 
   /**
    * Fields registered by subclasses (or the base) that {@link reload}
@@ -408,6 +428,8 @@ export abstract class ConfigBase implements ConfigCommonInterface {
       { field: "DATABASE_SQLITE_JOURNAL_MODE" },
       { field: "DATABASE_SQLITE_BUSY_TIMEOUT_MS" },
       { field: "DATABASE_SQLITE_FOREIGN_KEYS" },
+      { field: "DB_TELEMETRY_MODE" },
+      { field: "DB_TELEMETRY_SLOW_THRESHOLD_MS" },
       { field: "OPENTELEMETRY_COLLECTOR_HTTP_TRACES" },
       { field: "OPENTELEMETRY_COLLECTOR_HTTP_METRICS" },
       { field: "OPENTELEMETRY_COLLECTOR_HTTP_LOGS" },
