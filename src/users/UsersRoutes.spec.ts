@@ -36,6 +36,7 @@ import {
   AuthSetOTel,
 } from "./Auth";
 import { AuthAuditEvent, AuthSetAuditHandler } from "./AuthAudit";
+import { LOGIN_CODES_DDL_SQLITE } from "./LoginCodesStoreCommonUtils";
 import { User } from "./User";
 import { UsersDataGetByName, UsersDataSetOTel } from "./UsersData";
 import { UsersApiTokensDataSetOTel } from "./UsersApiTokensData";
@@ -61,6 +62,7 @@ const SCHEMA_SQL = [
   '  "expiresAt" TEXT,',
   '  "lastUsedAt" TEXT',
   ");",
+  LOGIN_CODES_DDL_SQLITE,
 ].join("\n");
 
 const APP_SCOPES = ["traces", "metrics", "logs"];
@@ -1733,5 +1735,191 @@ describe("UsersRoutes: audit events", () => {
     expect(serialized).not.toContain("new-user-pass");
     expect(serialized).not.toContain(plaintextToken);
     expect(serialized).not.toContain(adminToken);
+  });
+});
+
+describe("UsersRoutes: login codes with default hooks", () => {
+  const LOGIN_CODES_PREFIX = "/api/users/login-codes";
+
+  beforeEach(async () => {
+    await app.close();
+    app = Fastify();
+    await app.register(new UsersRoutes().getRoutes, {
+      prefix: "/api/users",
+      loginCodes: {
+        enabled: true,
+        approveRequiresPassword: true,
+        hashKey: "test-key",
+        maxAttempts: 2,
+      },
+    });
+    await app.ready();
+  });
+
+  async function createLoginCodeRequest(): Promise<{
+    requestToken: string;
+    code: string;
+  }> {
+    const res = await app.inject({
+      method: "POST",
+      url: `${LOGIN_CODES_PREFIX}/`,
+    });
+    expect(res.statusCode).toBe(201);
+    return res.json();
+  }
+
+  function approveLoginCode(
+    token: string,
+    code: string,
+    password?: string,
+  ) {
+    return app.inject({
+      method: "POST",
+      url: `${LOGIN_CODES_PREFIX}/approve`,
+      headers: auth(token),
+      payload: { code, password },
+    });
+  }
+
+  function pollLoginCode(requestToken: string) {
+    return app.inject({
+      method: "POST",
+      url: `${LOGIN_CODES_PREFIX}/poll`,
+      payload: { requestToken },
+    });
+  }
+
+  async function loginCodeRow(): Promise<{ attempts: number; status: string }> {
+    const rows = (await DbUtilsQuerySQL(
+      undefined,
+      'SELECT "attempts", "status" FROM "users_login_codes"',
+      [],
+    )) as Array<{ attempts: number; status: string }>;
+    expect(rows).toHaveLength(1);
+    return rows[0];
+  }
+
+  it("reports the login-code capabilities", async () => {
+    const res = await app.inject({
+      method: "GET",
+      url: `${LOGIN_CODES_PREFIX}/capabilities`,
+    });
+    expect(res.statusCode).toBe(200);
+    expect(res.json()).toMatchObject({
+      enabled: true,
+      available: true,
+      approveRequiresPassword: true,
+    });
+  });
+
+  it("approves with the correct password through the default hooks", async () => {
+    const token = await bootstrapAdmin("root", "root-pass");
+    const request = await createLoginCodeRequest();
+
+    const approved = await approveLoginCode(
+      token,
+      request.code,
+      "root-pass",
+    );
+    expect(approved.statusCode).toBe(200);
+    expect(approved.json()).toMatchObject({ approved: true });
+
+    const redeemed = await pollLoginCode(request.requestToken);
+    expect(redeemed.statusCode).toBe(200);
+    expect(redeemed.json().status).toBe("approved");
+    expect(typeof redeemed.json().token).toBe("string");
+    expect(redeemed.json().user.name).toBe("root");
+
+    const second = await pollLoginCode(request.requestToken);
+    expect(second.statusCode).toBe(409);
+    expect(second.json().code).toBe("ALREADY_USED");
+  });
+
+  it("answers INVALID_CODE for a wrong password and consumes one attempt per call", async () => {
+    const token = await bootstrapAdmin("root", "root-pass");
+    const request = await createLoginCodeRequest();
+
+    const first = await approveLoginCode(token, request.code, "wrong");
+    expect(first.statusCode).toBe(400);
+    expect(first.json()).toMatchObject({
+      code: "INVALID_CODE",
+      error: "Invalid Code",
+    });
+    expect(await loginCodeRow()).toMatchObject({ attempts: 1, status: "pending" });
+    expect((await pollLoginCode(request.requestToken)).json().status).toBe(
+      "pending",
+    );
+
+    const second = await approveLoginCode(token, request.code, "wrong");
+    expect(second.statusCode).toBe(400);
+    expect(second.json().code).toBe("INVALID_CODE");
+    expect(await loginCodeRow()).toMatchObject({ attempts: 2, status: "pending" });
+
+    const exhausted = await approveLoginCode(token, request.code, "root-pass");
+    expect(exhausted.statusCode).toBe(400);
+    expect(exhausted.json().code).toBe("INVALID_CODE");
+    expect((await pollLoginCode(request.requestToken)).json().status).toBe(
+      "failed",
+    );
+  });
+
+  it("approves with the correct password after a wrong attempt below the cap", async () => {
+    const token = await bootstrapAdmin("root", "root-pass");
+    const request = await createLoginCodeRequest();
+
+    const wrong = await approveLoginCode(token, request.code, "wrong");
+    expect(wrong.statusCode).toBe(400);
+    expect(wrong.json().code).toBe("INVALID_CODE");
+
+    const approved = await approveLoginCode(
+      token,
+      request.code,
+      "root-pass",
+    );
+    expect(approved.statusCode).toBe(200);
+    expect(approved.json()).toMatchObject({ approved: true });
+    expect(await loginCodeRow()).toMatchObject({
+      attempts: 2,
+      status: "approved",
+    });
+  });
+
+  it("answers INVALID_CODE when the user row has no stored hash", async () => {
+    const token = await bootstrapAdmin("root", "root-pass");
+    const admin = await UsersDataGetByName(undefined, "root");
+    await DbUtilsExecSQL(
+      undefined,
+      'UPDATE users SET "passwordEncrypted" = NULL WHERE "id" = ?',
+      [admin!.id],
+    );
+    const request = await createLoginCodeRequest();
+
+    const response = await approveLoginCode(token, request.code, "root-pass");
+    expect(response.statusCode).toBe(400);
+    expect(response.json()).toMatchObject({
+      code: "INVALID_CODE",
+      error: "Invalid Code",
+    });
+    expect(await loginCodeRow()).toMatchObject({ attempts: 1, status: "pending" });
+    expect((await pollLoginCode(request.requestToken)).json().status).toBe(
+      "pending",
+    );
+  });
+
+  it("answers INVALID_CODE when the stored hash is empty or invalid", async () => {
+    const token = await bootstrapAdmin("root", "root-pass");
+    const admin = await UsersDataGetByName(undefined, "root");
+
+    for (const hash of ["", "not-a-bcrypt-hash"]) {
+      await DbUtilsExecSQL(
+        undefined,
+        'UPDATE users SET "passwordEncrypted" = ? WHERE "id" = ?',
+        [hash, admin!.id],
+      );
+      const request = await createLoginCodeRequest();
+      const response = await approveLoginCode(token, request.code, "root-pass");
+      expect(response.statusCode).toBe(400);
+      expect(response.json().code).toBe("INVALID_CODE");
+    }
   });
 });

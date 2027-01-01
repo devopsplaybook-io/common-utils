@@ -125,7 +125,9 @@ while its grace window is open. Then:
    `failed` and audited (`attempts_exceeded`); the answer stays the generic
    `INVALID_CODE`.
 3. If a password is required, verify it. A wrong password answers
-   `INVALID_CODE`; the attempt was already consumed.
+   `INVALID_CODE`; the attempt was already consumed. A missing, empty or
+   invalid stored hash also answers `INVALID_CODE` (never a `500`), failing
+   closed.
 4. Compare-and-set approval (first approval wins). The response is
    `{ approved: true }`; the code is not echoed back.
 
@@ -284,7 +286,7 @@ await fastify.register(LoginCodesRoutes, {
 | `getApprovingUser` | live JWT user, API tokens flagged | Resolve the approving session |
 | `getUserById` | `UsersDataGet` | Re-read the approver at redemption (fail closed) |
 | `issueSession` | `AuthGenerateJWT` with fresh `sessionStartedAt` | Mint the redeemed session |
-| `verifyPassword` | `UserPasswordCheckPassword` | Password step-up |
+| `verifyPassword` | `UserPasswordCheckPassword` against the approver's stored hash, loaded through `getUserById` when the approver object carries no `passwordEncrypted` (e.g. the default live-user projection); missing/invalid hashes fail closed (`INVALID_CODE`) | Password step-up |
 | `onEvent` | `AuthAuditEmit` | Audit sink; never receives secrets |
 | `rateLimitStore` | none (local store) | Shared `@fastify/rate-limit` store |
 | `now` | `Date.now` | Clock override for tests |

@@ -1,9 +1,15 @@
 import * as nodeFs from "fs";
 import * as os from "os";
 import * as path from "path";
+import * as bcrypt from "bcrypt";
 import Fastify, { FastifyInstance } from "fastify";
 import { StandardLogger, StandardTracer } from "@devopsplaybook.io/otel-utils";
-import { DbUtilsGetDatabase, DbUtilsInit, DbUtilsSetOTel } from "../DbUtils";
+import {
+  DbUtilsExecSQL,
+  DbUtilsGetDatabase,
+  DbUtilsInit,
+  DbUtilsSetOTel,
+} from "../DbUtils";
 import {
   LOGIN_CODE_ALPHABET,
   LoginCodeHashRequestToken,
@@ -14,6 +20,7 @@ import {
   LOGIN_CODES_DDL_SQLITE,
   createLoginCodesStoreCommonUtils,
 } from "./LoginCodesStoreCommonUtils";
+import { UsersDataSetOTel } from "./UsersData";
 
 const mockTracer = {
   startSpan: jest.fn(() => ({
@@ -50,10 +57,20 @@ async function initDb(includeLoginCodesTable = true): Promise<void> {
     path.join(sqlDir, "init-0000.sql"),
     [
       "CREATE TABLE IF NOT EXISTS metadata (type TEXT, value TEXT, dateCreated TEXT);",
+      "CREATE TABLE IF NOT EXISTS users (",
+      '  "id" TEXT PRIMARY KEY,',
+      '  "name" TEXT NOT NULL,',
+      '  "passwordEncrypted" TEXT,',
+      '  "role" TEXT,',
+      '  "scopes" TEXT,',
+      '  "tokenVersion" INTEGER DEFAULT 0',
+      ");",
+      'CREATE UNIQUE INDEX IF NOT EXISTS users_name_lower ON users (LOWER("name"));',
       includeLoginCodesTable ? LOGIN_CODES_DDL_SQLITE : "",
     ].join("\n"),
   );
   DbUtilsSetOTel(mockTracer, mockStandardLogger);
+  UsersDataSetOTel(mockTracer);
   await DbUtilsInit(
     undefined as never,
     { DATABASE_TYPE: "sqlite", DATA_DIR: dataDir } as never,
@@ -863,6 +880,210 @@ describe("LoginCodesRoutes", () => {
       }
       expect((await poll(app, created.requestToken as string)).status).toBe(
         "failed",
+      );
+    });
+  });
+
+  describe("default password step-up", () => {
+    let goodHash: string;
+
+    beforeAll(async () => {
+      goodHash = await bcrypt.hash("good", 4);
+    });
+
+    async function insertStoredHash(hash: string | null): Promise<void> {
+      await DbUtilsExecSQL(
+        undefined,
+        'INSERT INTO users ("id", "name", "passwordEncrypted", "role", "scopes", "tokenVersion") VALUES (?, ?, ?, ?, ?, ?)',
+        [APPROVER.id, APPROVER.name, hash, "user", "[]", 0],
+      );
+    }
+
+    async function updateStoredHash(hash: string | null): Promise<void> {
+      await DbUtilsExecSQL(
+        undefined,
+        'UPDATE users SET "passwordEncrypted" = ? WHERE "id" = ?',
+        [hash, APPROVER.id],
+      );
+    }
+
+    function defaultStepUpApp(
+      overrides: Partial<LoginCodesRoutesOptions> = {},
+    ): Promise<FastifyInstance> {
+      return createApp({
+        verifyPassword: undefined,
+        getUserById: undefined,
+        approveRequiresPassword: true,
+        ...overrides,
+      });
+    }
+
+    it("approves with the correct password using the default hooks", async () => {
+      await insertStoredHash(goodHash);
+      await app!.close();
+      app = await defaultStepUpApp();
+      const created = await createRequest(app);
+
+      const approved = await approve(app, created.code as string, "good");
+      expect(approved._statusCode).toBe(200);
+      expect(approved.approved).toBe(true);
+
+      const redeemed = await poll(app, created.requestToken as string);
+      expect(redeemed.status).toBe("approved");
+      expect(redeemed.token).toBe("session-for-user-1");
+    });
+
+    it("answers INVALID_CODE for a wrong password and consumes one attempt per call", async () => {
+      await insertStoredHash(goodHash);
+      await app!.close();
+      app = await defaultStepUpApp({ maxAttempts: 2 });
+      const created = await createRequest(app);
+      const store = createLoginCodesStoreCommonUtils();
+      const row = () =>
+        store.getByRequestTokenHash(
+          LoginCodeHashRequestToken(created.requestToken as string),
+        );
+
+      const first = await approve(app, created.code as string, "wrong");
+      expect(first._statusCode).toBe(400);
+      expect(first.code).toBe("INVALID_CODE");
+      expect(first.error).toBe("Invalid Code");
+      expect((await row())!.attempts).toBe(1);
+      expect((await poll(app, created.requestToken as string)).status).toBe(
+        "pending",
+      );
+
+      const second = await approve(app, created.code as string, "wrong");
+      expect(second._statusCode).toBe(400);
+      expect(second.code).toBe("INVALID_CODE");
+      expect((await row())!.attempts).toBe(2);
+
+      const exhausted = await approve(app, created.code as string, "good");
+      expect(exhausted._statusCode).toBe(400);
+      expect(exhausted.code).toBe("INVALID_CODE");
+      expect((await poll(app, created.requestToken as string)).status).toBe(
+        "failed",
+      );
+      expect(
+        events.find((event) => event.reason === "attempts_exceeded"),
+      ).toBeDefined();
+    });
+
+    it("still approves a correct password after a wrong attempt below the cap", async () => {
+      await insertStoredHash(goodHash);
+      await app!.close();
+      app = await defaultStepUpApp({ maxAttempts: 3 });
+      const created = await createRequest(app);
+
+      const wrong = await approve(app, created.code as string, "wrong");
+      expect(wrong._statusCode).toBe(400);
+      expect(wrong.code).toBe("INVALID_CODE");
+
+      const approved = await approve(app, created.code as string, "good");
+      expect(approved._statusCode).toBe(200);
+      expect(approved.approved).toBe(true);
+      const store = createLoginCodesStoreCommonUtils();
+      const row = await store.getByRequestTokenHash(
+        LoginCodeHashRequestToken(created.requestToken as string),
+      );
+      expect(row!.attempts).toBe(2);
+      expect(row!.status).toBe("approved");
+    });
+
+    it("answers INVALID_CODE when the stored hash is missing", async () => {
+      await insertStoredHash(null);
+      await app!.close();
+      app = await defaultStepUpApp();
+      let created = await createRequest(app);
+      let response = await approve(app, created.code as string, "good");
+      expect(response._statusCode).toBe(400);
+      expect(response.code).toBe("INVALID_CODE");
+      expect((await poll(app, created.requestToken as string)).status).toBe(
+        "pending",
+      );
+
+      await updateStoredHash("");
+      created = await createRequest(app);
+      response = await approve(app, created.code as string, "good");
+      expect(response._statusCode).toBe(400);
+      expect(response.code).toBe("INVALID_CODE");
+    });
+
+    it("answers INVALID_CODE when the stored hash is invalid", async () => {
+      await insertStoredHash("not-a-bcrypt-hash");
+      await app!.close();
+      app = await defaultStepUpApp();
+      const created = await createRequest(app);
+
+      const response = await approve(app, created.code as string, "good");
+      expect(response._statusCode).toBe(400);
+      expect(response.code).toBe("INVALID_CODE");
+      expect((await poll(app, created.requestToken as string)).status).toBe(
+        "pending",
+      );
+    });
+
+    it("fails closed when the user row or its hash cannot be found", async () => {
+      await app!.close();
+      app = await defaultStepUpApp({ getUserById: async () => null });
+      let created = await createRequest(app);
+      let response = await approve(app, created.code as string, "good");
+      expect(response._statusCode).toBe(400);
+      expect(response.code).toBe("INVALID_CODE");
+
+      await app.close();
+      app = await defaultStepUpApp({
+        getUserById: async () => ({ id: APPROVER.id, name: APPROVER.name }),
+      });
+      created = await createRequest(app);
+      response = await approve(app, created.code as string, "good");
+      expect(response._statusCode).toBe(400);
+      expect(response.code).toBe("INVALID_CODE");
+
+      await app.close();
+      app = await defaultStepUpApp({
+        getUserById: async () => {
+          throw new Error("lookup failed");
+        },
+      });
+      created = await createRequest(app);
+      response = await approve(app, created.code as string, "good");
+      expect(response._statusCode).toBe(400);
+      expect(response.code).toBe("INVALID_CODE");
+    });
+
+    it("uses a hash already carried by the approver without calling getUserById", async () => {
+      await app!.close();
+      const getUserById = jest.fn(async () => null);
+      app = await defaultStepUpApp({
+        getApprovingUser: async () => ({
+          ...APPROVER,
+          passwordEncrypted: goodHash,
+        }),
+        getUserById,
+      });
+      const created = await createRequest(app);
+      const response = await approve(app, created.code as string, "good");
+      expect(response._statusCode).toBe(200);
+      expect(response.approved).toBe(true);
+      expect(getUserById).not.toHaveBeenCalled();
+    });
+
+    it("keeps passing the approver object unchanged to a custom verifyPassword", async () => {
+      await app!.close();
+      const verifyPassword = jest.fn(
+        async (_user: unknown, password: string) => password === "good",
+      );
+      app = await defaultStepUpApp({ verifyPassword });
+      const created = await createRequest(app);
+      const response = await approve(app, created.code as string, "good");
+      expect(response._statusCode).toBe(200);
+      expect(verifyPassword).toHaveBeenCalledWith(
+        { id: APPROVER.id, name: APPROVER.name },
+        "good",
+      );
+      expect(verifyPassword.mock.calls[0][0]).not.toHaveProperty(
+        "passwordEncrypted",
       );
     });
   });

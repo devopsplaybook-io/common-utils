@@ -98,7 +98,10 @@ export interface LoginCodesRoutesOptions extends Partial<LoginCodesSettings> {
   ) => Promise<LoginCodesSession>;
   /**
    * Verify the account password for approval step-up. Default:
-   * `UserPasswordCheckPassword` against the resolved user's hash.
+   * `UserPasswordCheckPassword` against the resolved user's hash; when the
+   * approver object carries no `passwordEncrypted` (e.g. the default
+   * live-user projection) the full row is loaded through `getUserById`.
+   * Missing or invalid hashes fail closed (`false` -> `400 INVALID_CODE`).
    */
   verifyPassword?: (
     user: LoginCodesApprovingUser,
@@ -215,6 +218,14 @@ async function defaultGetApprovingUser(
     return null;
   }
   return user as unknown as LoginCodesApprovingUser;
+}
+
+function hasStoredPasswordHash(
+  user: LoginCodesApprovingUser | null | undefined,
+): boolean {
+  const hash = (user as { passwordEncrypted?: unknown } | null | undefined)
+    ?.passwordEncrypted;
+  return typeof hash === "string" && hash !== "";
 }
 
 export async function LoginCodesRoutes(
@@ -338,8 +349,23 @@ export async function LoginCodesRoutes(
     if (options.verifyPassword) {
       return options.verifyPassword(user, password);
     }
+    let candidate: LoginCodesApprovingUser | null = user;
+    if (!hasStoredPasswordHash(candidate)) {
+      candidate = await getUserById(user.id).catch(() => null);
+    }
+    if (!hasStoredPasswordHash(candidate)) {
+      return false;
+    }
     const { UserPasswordCheckPassword } = await import("./UserPassword");
-    return UserPasswordCheckPassword(undefined, user as any, password);
+    try {
+      return await UserPasswordCheckPassword(
+        undefined,
+        candidate as any,
+        password,
+      );
+    } catch {
+      return false;
+    }
   }
 
   function emit(event: LoginCodesEvent): void {
