@@ -718,6 +718,9 @@ export async function LoginCodesRoutes(
             serverTime: LoginCodeIso(nowMs),
           });
         }
+        // Consume before minting the session so concurrent polls can never both
+        // mint one. If issueSession then fails the request stays consumed and
+        // a retry answers 409 ALREADY_USED: the client must start a new request.
         const consumed = await store.consume(
           {
             requestTokenHash,

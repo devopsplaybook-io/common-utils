@@ -174,14 +174,26 @@ function buildNewUser(body: Record<string, unknown>, isFirstUser: boolean): User
 
 /** Parse an optional non-negative integer query parameter. */
 function parseNonNegativeInt(value: unknown): number | undefined {
-  if (value === undefined || value === null || value === "") {
+  if (value === undefined || value === null) {
     return undefined;
   }
-  const parsed = Number(value);
+  const candidate = typeof value === "string" ? value.trim() : value;
+  if (candidate === "") {
+    return undefined;
+  }
+  const parsed = Number(candidate);
   if (!Number.isInteger(parsed) || parsed < 0) {
     return undefined;
   }
   return parsed;
+}
+
+/** Whether a query parameter carries a value (absent for missing/blank input). */
+function hasQueryParam(value: unknown): boolean {
+  if (value === undefined || value === null) {
+    return false;
+  }
+  return typeof value !== "string" || value.trim() !== "";
 }
 
 /** Credential-bearing responses must never be cached by browsers or proxies. */
@@ -488,12 +500,14 @@ export class UsersRoutes {
         return;
       }
       const query = (req.query ?? {}) as { limit?: string; offset?: string };
+      const hasLimit = hasQueryParam(query.limit);
+      const hasOffset = hasQueryParam(query.offset);
       const limit = parseNonNegativeInt(query.limit);
       const offset = parseNonNegativeInt(query.offset);
-      if (query.limit !== undefined && limit === undefined) {
+      if (hasLimit && limit === undefined) {
         return res.status(400).send({ error: "Invalid: limit" });
       }
-      if (query.offset !== undefined && offset === undefined) {
+      if (hasOffset && offset === undefined) {
         return res.status(400).send({ error: "Invalid: offset" });
       }
       if (offset !== undefined && limit === undefined) {
@@ -618,7 +632,22 @@ export class UsersRoutes {
         passwordOld: string;
       };
     }
-    fastify.put<PutOwnPassword>("/password", async (req, res) => {
+    fastify.put<PutOwnPassword>(
+      "/password",
+      // Reuses the session-refresh limit (per IP, same window) so the bcrypt
+      // old-password check cannot be driven without bound.
+      refreshMax > 0
+        ? {
+            config: {
+              rateLimit: {
+                max: refreshMax,
+                timeWindow: rateLimitWindowMs,
+                keyGenerator: (req: FastifyRequest) => req.ip,
+              },
+            },
+          }
+        : {},
+      async (req, res) => {
       const context = OTelRequestSpan(req);
       const body = (req.body ?? {}) as Record<string, unknown>;
       const liveUser = await AuthGetLiveUser(req);

@@ -76,7 +76,7 @@ function loadDb(): Promise<DbUtilsModule> {
   return dbModulePromise;
 }
 
-/** A definitive "table does not exist" error, cached by the probe. */
+/** A definitive "table does not exist" error from the availability probe. */
 function isMissingTableError(error: unknown): boolean {
   const err = error as { code?: string; message?: string };
   if (err?.code === "42P01") {
@@ -191,10 +191,9 @@ const SQL = {
  * `users_login_codes` migration applied before the mutating routes are used.
  */
 export function createLoginCodesStoreCommonUtils(): LoginCodesStore {
-  // Per-instance probe cache: a successful probe and a definitive missing-table
-  // result are cached.
+  // Per-instance probe cache: only a successful probe is cached; a missing
+  // table is re-probed so applying the migration to a running process recovers.
   let tableAvailable = false;
-  let missingTable = false;
 
   async function exec(
     context: Span | undefined,
@@ -219,9 +218,6 @@ export function createLoginCodesStoreCommonUtils(): LoginCodesStore {
       if (tableAvailable) {
         return true;
       }
-      if (missingTable) {
-        return false;
-      }
       try {
         await query(
           context,
@@ -232,7 +228,7 @@ export function createLoginCodesStoreCommonUtils(): LoginCodesStore {
         return true;
       } catch (error) {
         if (isMissingTableError(error)) {
-          missingTable = true;
+          // Negative results are not cached; the next call re-probes.
           return false;
         }
         throw error;

@@ -570,6 +570,78 @@ describe("API token authentication", () => {
     expect(tokenId).toBe("token-last-used");
     expect(Number.isNaN(Date.parse(timestamp))).toBe(false);
   });
+
+  it("retries a failed lastUsedAt write on the next request", async () => {
+    mockedGetByHash.mockResolvedValue(
+      makeToken({ id: "token-last-used-retry" }),
+    );
+    mockedUsersDataGet.mockResolvedValue(makeUser({ id: "user-1" }));
+    mockedSetLastUsed
+      .mockRejectedValueOnce(new Error("db down"))
+      .mockResolvedValueOnce(undefined);
+
+    const first = mockRes();
+    await AuthMustBeAuthenticated(mockReq("Bearer retry-token-1"), first);
+    expect(first.status).not.toHaveBeenCalled();
+    expect(mockedSetLastUsed).toHaveBeenCalledTimes(1);
+
+    const second = mockRes();
+    await AuthMustBeAuthenticated(mockReq("Bearer retry-token-2"), second);
+    expect(second.status).not.toHaveBeenCalled();
+    expect(mockedSetLastUsed).toHaveBeenCalledTimes(2);
+
+    const third = mockRes();
+    await AuthMustBeAuthenticated(mockReq("Bearer retry-token-3"), third);
+    expect(third.status).not.toHaveBeenCalled();
+    expect(mockedSetLastUsed).toHaveBeenCalledTimes(2);
+  });
+
+  it("shares one in-flight lastUsedAt write between concurrent requests", async () => {
+    let releaseWrite!: () => void;
+    let writeStarted!: () => void;
+    const started = new Promise<void>((resolve) => {
+      writeStarted = resolve;
+    });
+    mockedGetByHash.mockResolvedValue(
+      makeToken({ id: "token-last-used-inflight" }),
+    );
+    mockedUsersDataGet.mockResolvedValue(makeUser({ id: "user-1" }));
+    mockedSetLastUsed.mockImplementation(async () => {
+      writeStarted();
+      await new Promise<void>((resolve) => {
+        releaseWrite = resolve;
+      });
+    });
+
+    const firstRes = mockRes();
+    const secondRes = mockRes();
+    const first = AuthMustBeAuthenticated(
+      mockReq("Bearer inflight-token-1"),
+      firstRes,
+    );
+    const second = AuthMustBeAuthenticated(
+      mockReq("Bearer inflight-token-2"),
+      secondRes,
+    );
+    await started;
+    // Let the second request run through its throttle check while the first
+    // write is still pending.
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(mockedSetLastUsed).toHaveBeenCalledTimes(1);
+    releaseWrite();
+    await Promise.all([first, second]);
+    expect(firstRes.status).not.toHaveBeenCalled();
+    expect(secondRes.status).not.toHaveBeenCalled();
+    expect(mockedSetLastUsed).toHaveBeenCalledTimes(1);
+
+    const thirdRes = mockRes();
+    await AuthMustBeAuthenticated(
+      mockReq("Bearer inflight-token-3"),
+      thirdRes,
+    );
+    expect(thirdRes.status).not.toHaveBeenCalled();
+    expect(mockedSetLastUsed).toHaveBeenCalledTimes(1);
+  });
 });
 
 describe("AuthInit JWT key precedence", () => {

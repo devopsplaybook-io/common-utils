@@ -89,7 +89,7 @@ export interface ConfigCommonInterface
   AUTH_RATE_LIMIT_LOGIN_MAX: number;
   /** Per-IP login attempts allowed per rate-limit window (`<= 0` disables). */
   AUTH_RATE_LIMIT_LOGIN_IP_MAX: number;
-  /** Session refreshes allowed per rate-limit window (`<= 0` disables). */
+  /** Session refreshes and own-password changes allowed per window (`<= 0` disables). */
   AUTH_RATE_LIMIT_REFRESH_MAX: number;
   /** Status-endpoint reads allowed per rate-limit window (`<= 0` disables). */
   AUTH_RATE_LIMIT_STATUS_MAX: number;
@@ -122,24 +122,42 @@ export interface ConfigCommonInterface
   LOG_LEVEL: string;
 }
 
+/** Render a config value for error messages. */
+function formatConfigValue(value: unknown): string {
+  if (typeof value === "string") {
+    return `"${value}"`;
+  }
+  const serialized = JSON.stringify(value);
+  return serialized === undefined ? String(value) : serialized;
+}
+
 /**
  * Coerce a value read from an environment variable (always a string) or from
  * the config file to match the type of the default value (number →
- * parseFloat, boolean → "true"/"1", array → JSON.parse, etc.).  Values that
- * are already typed correctly (config file JSON) pass through unchanged; when
- * the default is a string or there is no default, the value is returned as-is.
+ * parseFloat, boolean → "true"/"1", array → JSON.parse, etc.). Values that
+ * are already typed correctly (config file JSON) pass through unchanged; a
+ * wrongly typed JSON value is rejected with an explicit error at load time.
+ * When there is no default value (undefined/null), the value is returned as-is.
  */
 function coerceValue(value: unknown, defaultValue: any, field: string): any {
-  if (typeof value !== "string") {
-    return value;
-  }
   if (defaultValue === undefined || defaultValue === null) {
     return value;
   }
 
+  const rendered = formatConfigValue(value);
+  const isString = typeof value === "string";
+
   switch (typeof defaultValue) {
     case "number": {
-      const trimmed = value.trim();
+      if (!isString) {
+        if (typeof value !== "number" || !Number.isFinite(value)) {
+          throw new Error(
+            `Invalid numeric value for ${field}: ${rendered} (a finite number is required)`,
+          );
+        }
+        return value;
+      }
+      const trimmed = (value as string).trim();
       const parsed = Number(trimmed);
       if (trimmed === "" || !Number.isFinite(parsed)) {
         throw new Error(
@@ -149,7 +167,15 @@ function coerceValue(value: unknown, defaultValue: any, field: string): any {
       return parsed;
     }
     case "boolean": {
-      const normalized = value.trim().toLowerCase();
+      if (!isString) {
+        if (typeof value !== "boolean") {
+          throw new Error(
+            `Invalid boolean value for ${field}: ${rendered} (expected true/false, 1/0 or yes/no)`,
+          );
+        }
+        return value;
+      }
+      const normalized = (value as string).trim().toLowerCase();
       if (["true", "1", "yes"].includes(normalized)) {
         return true;
       }
@@ -160,12 +186,39 @@ function coerceValue(value: unknown, defaultValue: any, field: string): any {
         `Invalid boolean value for ${field}: "${value}" (expected true/false, 1/0 or yes/no)`,
       );
     }
-    case "object": {
-      try {
-        return JSON.parse(value);
-      } catch {
-        throw new Error(`Invalid JSON value for ${field}: "${value}"`);
+    case "string": {
+      if (!isString) {
+        throw new Error(
+          `Invalid string value for ${field}: ${rendered} (a string is required)`,
+        );
       }
+      return value;
+    }
+    case "object": {
+      let candidate: unknown = value;
+      if (isString) {
+        try {
+          candidate = JSON.parse(value as string);
+        } catch {
+          throw new Error(`Invalid JSON value for ${field}: "${value}"`);
+        }
+      }
+      if (Array.isArray(defaultValue)) {
+        if (!Array.isArray(candidate)) {
+          throw new Error(
+            `Invalid object value for ${field}: ${rendered} (an array is required)`,
+          );
+        }
+      } else if (
+        candidate === null ||
+        typeof candidate !== "object" ||
+        Array.isArray(candidate)
+      ) {
+        throw new Error(
+          `Invalid object value for ${field}: ${rendered} (an object is required)`,
+        );
+      }
+      return candidate;
     }
     default:
       return value;
@@ -261,7 +314,7 @@ export abstract class ConfigBase implements ConfigCommonInterface {
   public AUTH_RATE_LIMIT_LOGIN_MAX = 10;
   /** Per-IP login attempts allowed per rate-limit window (`<= 0` disables). */
   public AUTH_RATE_LIMIT_LOGIN_IP_MAX = 0;
-  /** Session refreshes allowed per rate-limit window (per IP). */
+  /** Session refreshes and own-password changes allowed per window (`<= 0` disables both, per IP). */
   public AUTH_RATE_LIMIT_REFRESH_MAX = 60;
   /** Status-endpoint reads allowed per rate-limit window (`<= 0` disables). */
   public AUTH_RATE_LIMIT_STATUS_MAX = 60;
