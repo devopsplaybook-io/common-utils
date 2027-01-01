@@ -4,6 +4,42 @@ All notable changes to `@devopsplaybook.io/common-utils` are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
 and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.29.0] - 2027-01-01
+
+### Security
+
+- **Least-privilege permissions in the PR workflows**: `pr-check.yml` sets
+  permissions per job (`workflow-lint`: `contents: read`; `npm-pr`:
+  `contents: read`, `pull-requests: write`, `issues: write`).
+  `reusable-npm-pr.yml` defaults to `contents: read`; `version-check` and
+  `test-and-build` (which run PR-controlled `npm ci`, lint and tests) stay
+  read-only, and only `publish-beta` receives `pull-requests: write` and
+  `issues: write`. Existing callers already grant those permissions.
+- **Strict beta version validation**: the computed beta version
+  (`<version>-beta.<pr>.<sha>`) is checked against
+  `^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$` before it is written to the
+  step output, and a crafted `package.json` version fails the job.
+- **No expression injection from PR-controlled or workflow inputs**:
+  `reusable-npm-pr.yml` passes the PR number, validated beta version and
+  package name through `env:` (`"$BETA_VERSION"` quoted in `run:`, read from
+  `process.env` in the `github-script` comment step) instead of interpolating
+  `${{ }}` into shell or JavaScript.
+- No new OpenTelemetry metrics were added.
+
+### Changed
+
+- **README dependency table aligned with `package.json`**: `@opentelemetry/sdk-trace-base`
+  was replaced by `@opentelemetry/sdk-trace` (`Span` type) and the missing
+  `@fastify/rate-limit` dependency was documented, so all 12 regular
+  dependencies are listed.
+- **Non-breaking dev lockfile bumps**: `npm audit fix --package-lock-only`
+  updates `js-yaml` `3.15.2` -> `3.15.3` (clears the high advisory) and two
+  nested `semver` copies `6.3.1` -> `6.3.2` (clears the moderate advisory).
+  The full audit drops from 20 advisories (19 moderate, 1 high) to 18
+  moderate; the remaining dev-only `glob`/`minimatch` advisories come through
+  Jest 30 with no semver-compatible fix and are tracked by the regular
+  shared-libraries update. `npm audit --omit=dev` remains at 0.
+
 ## [2.28.0] - 2027-01-01
 
 ### Fixed

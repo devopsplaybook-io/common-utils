@@ -24,19 +24,20 @@ npm install @devopsplaybook.io/common-utils
 
 **Dependencies** (regular dependencies, installed automatically with the package):
 
-| Package                                 | Purpose                                                |
-| --------------------------------------- | ------------------------------------------------------ |
-| `@devopsplaybook.io/otel-utils`         | `StandardTracer`, `StandardLogger`, `StandardMeter`    |
-| `@devopsplaybook.io/otel-utils-fastify` | `OTelRequestSpan` lookup for the users routes          |
-| `@opentelemetry/api`                    | OTel API (`SpanStatusCode`)                            |
-| `@opentelemetry/sdk-trace-base`         | `Span` type                                            |
-| `better-sqlite3`                        | Synchronous SQLite driver                              |
-| `pg`                                    | PostgreSQL client (`Pool`)                             |
-| `fs-extra`                              | File system helpers                                    |
-| `axios`                                 | HTTP client for the notifications and LLM integrations |
-| `bcrypt`                                | Password hashing for the users module                  |
-| `jsonwebtoken`                          | JWT signing/verification for the auth module           |
-| `fastify`                               | HTTP framework types for the users routes              |
+| Package                                 | Purpose                                                                                                                                                                        |
+| --------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `@devopsplaybook.io/otel-utils`         | `StandardTracer`, `StandardLogger`, `StandardMeter`                                                                                                                            |
+| `@devopsplaybook.io/otel-utils-fastify` | `OTelRequestSpan` lookup for the users routes                                                                                                                                  |
+| `@fastify/rate-limit`                   | Per-route login/refresh/status throttling for the users and login-code routes (in-memory store by default; optional shared store via `rateLimitStore`)                         |
+| `@opentelemetry/api`                    | OTel API (`SpanStatusCode`)                                                                                                                                                    |
+| `@opentelemetry/sdk-trace`              | `Span` type                                                                                                                                                                    |
+| `axios`                                 | HTTP client for the notifications and LLM integrations                                                                                                                         |
+| `bcrypt`                                | Password hashing for the users module                                                                                                                                          |
+| `better-sqlite3`                        | Synchronous SQLite driver                                                                                                                                                      |
+| `fastify`                               | HTTP framework types for the users routes                                                                                                                                      |
+| `fs-extra`                              | File system helpers                                                                                                                                                             |
+| `jsonwebtoken`                          | JWT signing/verification for the auth module                                                                                                                                   |
+| `pg`                                    | PostgreSQL client (`Pool`)                                                                                                                                                     |
 
 **Node.js >= 22.12 is required** (`engines.node`). User and API-token ids are generated with the built-in `crypto.randomUUID()` (UUID v4).
 

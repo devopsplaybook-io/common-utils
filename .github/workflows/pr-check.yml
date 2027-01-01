@@ -10,11 +10,6 @@ concurrency:
   group: pr-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
-permissions:
-  contents: read
-  pull-requests: write
-  issues: write
-
 jobs:
   # The reusable workflows are called at `@main` on purpose: pointing the
   # calls at ./.github/workflows/... would let a pull request execute a
@@ -23,6 +18,8 @@ jobs:
   # on its PR before it can reach `main` and break every consumer.
   workflow-lint:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     steps:
       - uses: actions/checkout@v7
 
@@ -33,6 +30,10 @@ jobs:
         run: '"$(go env GOPATH)/bin/actionlint" -color'
 
   npm-pr:
+    permissions:
+      contents: read
+      pull-requests: write
+      issues: write
     uses: devopsplaybook-io/common-utils/.github/workflows/reusable-npm-pr.yml@main
     with:
       npm_package_name: "@devopsplaybook.io/common-utils"
