@@ -36,27 +36,37 @@ function emitDeferredSpan<T>(
   result: T | undefined,
   failure: { error: unknown } | undefined,
 ): void {
-  const span = tracer.startSpan(name, undefined, { startTime });
   try {
-    const attributes =
-      typeof options.attributes === "function"
-        ? failure
-          ? undefined
-          : options.attributes(result as T)
-        : options.attributes;
-    if (attributes) {
-      span.setAttributes(attributes);
+    const span = tracer.startSpan(name, undefined, { startTime });
+    try {
+      const attributes =
+        typeof options.attributes === "function"
+          ? failure
+            ? undefined
+            : options.attributes(result as T)
+          : options.attributes;
+      if (attributes) {
+        span.setAttributes(attributes);
+      }
+      if (failure) {
+        const error =
+          failure.error instanceof Error
+            ? failure.error
+            : new Error(String(failure.error));
+        span.setStatus({ code: SpanStatusCode.ERROR, message: error.message });
+        span.recordException(error);
+      }
+    } catch {
+      // Telemetry is best-effort.
+    } finally {
+      try {
+        span.end();
+      } catch {
+        // Telemetry is best-effort.
+      }
     }
-    if (failure) {
-      const error =
-        failure.error instanceof Error
-          ? failure.error
-          : new Error(String(failure.error));
-      span.setStatus({ code: SpanStatusCode.ERROR, message: error.message });
-      span.recordException(error);
-    }
-  } finally {
-    span.end();
+  } catch {
+    // Telemetry is best-effort.
   }
 }
 
@@ -83,7 +93,12 @@ export function runWithDeferredSpan<T>(
     throw error;
   }
   const elapsedMs = Number(process.hrtime.bigint() - startHr) / 1e6;
-  const interesting = options.isInteresting?.(result) === true;
+  let interesting = false;
+  try {
+    interesting = options.isInteresting?.(result) === true;
+  } catch {
+    // Telemetry is best-effort.
+  }
   if (interesting || elapsedMs >= resolveSlowThreshold(options.slowThresholdMs)) {
     emitDeferredSpan(tracer, name, startTime, options, result, undefined);
   }
@@ -107,7 +122,12 @@ export async function runWithDeferredSpanAsync<T>(
     throw error;
   }
   const elapsedMs = Number(process.hrtime.bigint() - startHr) / 1e6;
-  const interesting = options.isInteresting?.(result) === true;
+  let interesting = false;
+  try {
+    interesting = options.isInteresting?.(result) === true;
+  } catch {
+    // Telemetry is best-effort.
+  }
   if (interesting || elapsedMs >= resolveSlowThreshold(options.slowThresholdMs)) {
     emitDeferredSpan(tracer, name, startTime, options, result, undefined);
   }

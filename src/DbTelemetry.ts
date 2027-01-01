@@ -99,15 +99,27 @@ function applyOperation(span: Span, operation: SpanOperation): void {
   }
 }
 
+function endSpanSafely(span: Span): void {
+  try {
+    span.end();
+  } catch {
+    // Telemetry is best-effort.
+  }
+}
+
 function createRecorder(
   span: Span | undefined,
   buffer?: SpanOperation[],
 ): DbSpanRecorder {
   const record = (operation: SpanOperation): void => {
-    if (span) {
-      applyOperation(span, operation);
-    } else if (buffer) {
-      buffer.push(operation);
+    try {
+      if (span) {
+        applyOperation(span, operation);
+      } else if (buffer) {
+        buffer.push(operation);
+      }
+    } catch {
+      // A throwing span must never change the operation outcome.
     }
   };
   return {
@@ -139,11 +151,15 @@ function beginDbSpan(
   if (policy.mode === "off") {
     return { recorder: createRecorder(undefined), finish: () => undefined };
   }
-  const parented =
-    context !== undefined || trace.getActiveSpan() !== undefined;
-  if (policy.mode === "all" || parented) {
-    const span = tracer.startSpan(name, context);
-    return { recorder: createRecorder(span), finish: () => span.end() };
+  try {
+    const parented =
+      context !== undefined || trace.getActiveSpan() !== undefined;
+    if (policy.mode === "all" || parented) {
+      const span = tracer.startSpan(name, context);
+      return { recorder: createRecorder(span), finish: () => endSpanSafely(span) };
+    }
+  } catch {
+    return { recorder: createRecorder(undefined), finish: () => undefined };
   }
   const startTime = new Date();
   const startHr = process.hrtime.bigint();
@@ -151,23 +167,29 @@ function beginDbSpan(
   return {
     recorder: createRecorder(undefined, operations),
     finish: (failed, error) => {
-      const elapsedMs = Number(process.hrtime.bigint() - startHr) / 1e6;
-      if (!failed && elapsedMs < policy.slowThresholdMs) {
-        return;
-      }
-      const span = tracer.startSpan(name, undefined, { startTime });
       try {
-        for (const operation of operations) {
-          applyOperation(span, operation);
+        const elapsedMs = Number(process.hrtime.bigint() - startHr) / 1e6;
+        if (!failed && elapsedMs < policy.slowThresholdMs) {
+          return;
         }
-        if (failed && !hasErrorStatus(operations)) {
-          span.setStatus({
-            code: SpanStatusCode.ERROR,
-            message: error instanceof Error ? error.message : String(error),
-          });
+        const span = tracer.startSpan(name, undefined, { startTime });
+        try {
+          for (const operation of operations) {
+            applyOperation(span, operation);
+          }
+          if (failed && !hasErrorStatus(operations)) {
+            span.setStatus({
+              code: SpanStatusCode.ERROR,
+              message: error instanceof Error ? error.message : String(error),
+            });
+          }
+        } catch {
+          // Telemetry is best-effort.
+        } finally {
+          endSpanSafely(span);
         }
-      } finally {
-        span.end();
+      } catch {
+        // Telemetry is best-effort.
       }
     },
   };
@@ -187,10 +209,18 @@ export function runWithDbTelemetrySpan<T>(
   const controller = beginDbSpan(tracer, policy, name, context);
   try {
     const result = fn(controller.recorder);
-    controller.finish(false);
+    try {
+      controller.finish(false);
+    } catch {
+      // Telemetry is best-effort.
+    }
     return result;
   } catch (error) {
-    controller.finish(true, error);
+    try {
+      controller.finish(true, error);
+    } catch {
+      // Telemetry is best-effort.
+    }
     throw error;
   }
 }
@@ -206,10 +236,18 @@ export async function runWithDbTelemetrySpanAsync<T>(
   const controller = beginDbSpan(tracer, policy, name, context);
   try {
     const result = await fn(controller.recorder);
-    controller.finish(false);
+    try {
+      controller.finish(false);
+    } catch {
+      // Telemetry is best-effort.
+    }
     return result;
   } catch (error) {
-    controller.finish(true, error);
+    try {
+      controller.finish(true, error);
+    } catch {
+      // Telemetry is best-effort.
+    }
     throw error;
   }
 }
@@ -224,8 +262,12 @@ export function startParentedSpan(
   name: string,
   context: Span | undefined,
 ): Span | undefined {
-  if (context === undefined && trace.getActiveSpan() === undefined) {
+  try {
+    if (context === undefined && trace.getActiveSpan() === undefined) {
+      return undefined;
+    }
+    return tracer.startSpan(name, context);
+  } catch {
     return undefined;
   }
-  return tracer.startSpan(name, context);
 }

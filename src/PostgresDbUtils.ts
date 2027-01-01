@@ -14,6 +14,7 @@ import {
   resolveDbTelemetryPolicy,
   runWithDbTelemetrySpanAsync,
 } from "./DbTelemetry";
+import { logSqlError, truncateDbSql } from "./DbSqlLogging";
 
 /**
  * Configuration subset required by the Postgres module.
@@ -81,20 +82,11 @@ function assertValidSearchPath(searchPath: string): void {
   }
 }
 
-/** Cap applied to the `db.statement` span attribute (placeholders only). */
-const DB_STATEMENT_MAX_LENGTH = 4096;
-
-function truncateDbStatement(sql: string): string {
-  return sql.length <= DB_STATEMENT_MAX_LENGTH
-    ? sql
-    : sql.slice(0, DB_STATEMENT_MAX_LENGTH);
-}
-
 /** Add the standard `db.*` attributes to a Postgres span. */
 function setDbSpanAttributes(span: { setAttributes: (a: any) => void }, sql: string): void {
   span.setAttributes({
     "db.system": "postgresql",
-    "db.statement": truncateDbStatement(sql),
+    "db.statement": truncateDbSql(sql),
   });
 }
 
@@ -229,6 +221,7 @@ async function queryOnClient(
   spanName: string,
   sql: string,
   params: unknown[] = [],
+  logError = true,
 ): Promise<any[]> {
   const span = tracer.startSpan(spanName, context);
   setDbSpanAttributes(span, sql);
@@ -241,6 +234,9 @@ async function queryOnClient(
       code: SpanStatusCode.ERROR,
       message: (error as Error).message,
     });
+    if (logError) {
+      logSqlError(logger, sql, error, span);
+    }
     throw error;
   } finally {
     span.end();
@@ -261,8 +257,9 @@ async function applyMigrationOnClient(
   version: number | null,
 ): Promise<void> {
   const span = tracer.startSpan("PostgresDbUtilsExecSQLFile", context);
+  let sql: string | undefined;
   try {
-    const sql = (await fs.readFile(filename)).toString();
+    sql = (await fs.readFile(filename)).toString();
     setDbSpanAttributes(span, sql);
     span.setAttributes({ "db.sql.file": filename });
     await client.query("BEGIN");
@@ -286,6 +283,7 @@ async function applyMigrationOnClient(
       code: SpanStatusCode.ERROR,
       message: (error as Error).message,
     });
+    logSqlError(logger, sql ?? filename, error, span);
     throw error;
   } finally {
     span.end();
@@ -297,6 +295,7 @@ async function readAppliedVersion(
   client: PoolClient,
   context: Span,
   spanName: string,
+  logError = true,
 ): Promise<number> {
   // `metadata.value` has text affinity: a plain MAX(value) is lexicographic and
   // ranks "9" above "10", which re-applies init-0010.sql on every boot.
@@ -305,6 +304,8 @@ async function readAppliedVersion(
     context,
     spanName,
     "SELECT MAX(CAST(value AS INTEGER)) as version FROM metadata WHERE \"type\" = 'db_version'",
+    [],
+    logError,
   );
   if (rows.length > 0 && rows[0].version !== null && rows[0].version !== undefined) {
     return Number(rows[0].version);
@@ -330,6 +331,7 @@ export class PostgresSchemaDbUtils {
   private runtimePool: Pool | null = null;
   private readonly schemaName: string;
   private _moduleLogger: ModuleLogger | null = null;
+  private telemetryPolicy: DbTelemetryPolicy = { ...DB_TELEMETRY_DEFAULT_POLICY };
 
   constructor(schemaName: string) {
     assertValidSchemaName(schemaName);
@@ -354,7 +356,7 @@ export class PostgresSchemaDbUtils {
     config: PostgresDbConfig,
     sqlDir: string,
   ): Promise<void> {
-    dbTelemetryPolicy = resolveDbTelemetryPolicy(config);
+    const nextPolicy = resolveDbTelemetryPolicy(config);
     const span = tracer.startSpan("PostgresSchemaDbUtilsInit", context);
     try {
       if (this.schemaPool) {
@@ -406,6 +408,7 @@ export class PostgresSchemaDbUtils {
                   client,
                   span,
                   "PostgresSchemaDbUtilsQuerySQLForSchema",
+                  false,
                 );
               } catch {
                 // The metadata table might not exist yet
@@ -442,6 +445,7 @@ export class PostgresSchemaDbUtils {
         });
         throw error;
       }
+      this.telemetryPolicy = nextPolicy;
     } finally {
       span.end();
     }
@@ -495,7 +499,7 @@ export class PostgresSchemaDbUtils {
   ): Promise<number> {
     return runWithDbTelemetrySpanAsync(
       tracer,
-      dbTelemetryPolicy,
+      this.telemetryPolicy,
       "PostgresSchemaDbUtilsExecSQL",
       context,
       async (span) => {
@@ -517,10 +521,7 @@ export class PostgresSchemaDbUtils {
             message: (error as Error).message,
           });
           if (targetPool) {
-            this.moduleLogger.error(
-              `[${useSchemaPool ? this.schemaName : "RUNTIME"}] SQL EXEC ERROR: ${sql}`,
-              error as Error,
-            );
+            logSqlError(this.moduleLogger, sql, error, span.span);
           }
           throw error;
         }
@@ -539,11 +540,12 @@ export class PostgresSchemaDbUtils {
   ): Promise<void> {
     await runWithDbTelemetrySpanAsync(
       tracer,
-      dbTelemetryPolicy,
+      this.telemetryPolicy,
       "PostgresSchemaDbUtilsExecSQLFile",
       context,
       async (span) => {
         let targetPool: Pool | null = null;
+        let sql: string | undefined;
         try {
           targetPool = useSchemaPool ? this.schemaPool : this.runtimePool;
           if (!targetPool) {
@@ -551,7 +553,7 @@ export class PostgresSchemaDbUtils {
               `Pool not initialized${useSchemaPool ? ` for schema: ${this.schemaName}` : ""}`,
             );
           }
-          const sql = (await fs.readFile(filename)).toString();
+          sql = (await fs.readFile(filename)).toString();
           setDbSpanAttributes(span, sql);
           span.setAttributes({ "db.sql.file": filename });
           await targetPool.query(sql);
@@ -560,6 +562,9 @@ export class PostgresSchemaDbUtils {
             code: SpanStatusCode.ERROR,
             message: (error as Error).message,
           });
+          if (targetPool) {
+            logSqlError(this.moduleLogger, sql ?? filename, error, span.span);
+          }
           throw error;
         }
       },
@@ -578,7 +583,7 @@ export class PostgresSchemaDbUtils {
   ): Promise<any[]> {
     return runWithDbTelemetrySpanAsync(
       tracer,
-      dbTelemetryPolicy,
+      this.telemetryPolicy,
       "PostgresSchemaDbUtilsQuerySQL",
       context,
       async (span) => {
@@ -600,10 +605,7 @@ export class PostgresSchemaDbUtils {
             message: (error as Error).message,
           });
           if (targetPool) {
-            this.moduleLogger.error(
-              `[${useSchemaPool ? this.schemaName : "RUNTIME"}] SQL QUERY ERROR: ${sql}`,
-              error as Error,
-            );
+            logSqlError(this.moduleLogger, sql, error, span.span);
           }
           throw error;
         }
@@ -621,11 +623,12 @@ export class PostgresSchemaDbUtils {
   ): Promise<void> {
     await runWithDbTelemetrySpanAsync(
       tracer,
-      dbTelemetryPolicy,
+      this.telemetryPolicy,
       "PostgresSchemaDbUtilsTransaction",
       context,
       async (span) => {
         let client: PoolClient | null = null;
+        let stepSql = "BEGIN";
         try {
           const pool = useSchemaPool ? this.schemaPool : this.runtimePool;
           if (!pool) {
@@ -635,7 +638,9 @@ export class PostgresSchemaDbUtils {
           }
           client = await pool.connect();
           await client.query("BEGIN");
+          stepSql = "TRANSACTION";
           await callback(client);
+          stepSql = "COMMIT";
           await client.query("COMMIT");
         } catch (error) {
           span.setStatus({
@@ -646,10 +651,7 @@ export class PostgresSchemaDbUtils {
             await client.query("ROLLBACK").catch(() => {
               // Connection failure: nothing to roll back.
             });
-            this.moduleLogger.error(
-              `[${useSchemaPool ? this.schemaName : "RUNTIME"}] Transaction rolled back`,
-              error as Error,
-            );
+            logSqlError(this.moduleLogger, stepSql, error, span.span);
           }
           throw error;
         } finally {
@@ -724,7 +726,7 @@ export async function PostgresDbUtilsInit(
   config: PostgresDbConfig,
   sqlDir: string,
 ): Promise<void> {
-  dbTelemetryPolicy = resolveDbTelemetryPolicy(config);
+  const nextPolicy = resolveDbTelemetryPolicy(config);
   const span = tracer.startSpan("PostgresDbUtilsInit", context);
   try {
     const previousPool = pool;
@@ -790,6 +792,7 @@ export async function PostgresDbUtilsInit(
       });
       throw error;
     }
+    dbTelemetryPolicy = nextPolicy;
   } finally {
     span.end();
   }
@@ -857,6 +860,7 @@ export async function PostgresDbUtilsExecSQL(
           code: SpanStatusCode.ERROR,
           message: (error as Error).message,
         });
+        logSqlError(logger, sql, error, span.span);
         throw error;
       }
     },
@@ -877,8 +881,9 @@ export async function PostgresDbUtilsExecSQLFile(
     "PostgresDbUtilsExecSQLFile",
     context,
     async (span) => {
+      let sql: string | undefined;
       try {
-        const sql = (await fs.readFile(filename)).toString();
+        sql = (await fs.readFile(filename)).toString();
         setDbSpanAttributes(span, sql);
         span.setAttributes({ "db.sql.file": filename });
         await requirePool().query(sql);
@@ -887,6 +892,7 @@ export async function PostgresDbUtilsExecSQLFile(
           code: SpanStatusCode.ERROR,
           message: (error as Error).message,
         });
+        logSqlError(logger, sql ?? filename, error, span.span);
         throw error;
       }
     },
@@ -922,7 +928,7 @@ export async function PostgresDbUtilsQuerySQL(
           code: SpanStatusCode.ERROR,
           message: (error as Error).message,
         });
-        logger.error(`SQL ERROR: ${sql}`, error as Error, span.span);
+        logSqlError(logger, sql, error, span.span);
         throw error;
       }
     },
@@ -950,10 +956,13 @@ export async function PostgresDbUtilsTransaction<T>(
     async (span) => {
       let client: PoolClient | null = null;
       let committed = false;
+      let stepSql = "BEGIN";
       try {
         client = await requirePool().connect();
         await client.query("BEGIN");
+        stepSql = "TRANSACTION";
         const result = await callback(client);
+        stepSql = "COMMIT";
         await client.query("COMMIT");
         committed = true;
         return result;
@@ -967,6 +976,9 @@ export async function PostgresDbUtilsTransaction<T>(
           code: SpanStatusCode.ERROR,
           message: (error as Error).message,
         });
+        if (client) {
+          logSqlError(logger, stepSql, error, span.span);
+        }
         throw error;
       } finally {
         client?.release();
@@ -1002,6 +1014,7 @@ export async function PostgresDbUtilsTransactionStart(
           code: SpanStatusCode.ERROR,
           message: (error as Error).message,
         });
+        logSqlError(logger, "BEGIN", error, span.span);
         throw error;
       }
     },
@@ -1033,6 +1046,7 @@ export async function PostgresDbUtilsTransactionCommit(
           code: SpanStatusCode.ERROR,
           message: (error as Error).message,
         });
+        logSqlError(logger, "COMMIT", error, span.span);
         throw error;
       }
     },
