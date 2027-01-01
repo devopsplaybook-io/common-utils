@@ -79,13 +79,13 @@ function appliedVersions(): number[] {
 }
 
 function closeCurrentDb(): void {
-  const db = SqlDbUtilsModule.SqlDbUtilsGetDatabase() as unknown as
-    | { close: () => void }
-    | undefined;
   try {
+    const db = SqlDbUtilsModule.SqlDbUtilsGetDatabase() as unknown as
+      | { close: () => void }
+      | undefined;
     db?.close();
   } catch {
-    // already closed
+    // already closed or never initialized
   }
 }
 
@@ -129,7 +129,7 @@ describe("SqlDbUtilsInit migrations", () => {
     expect(appliedVersions()).toEqual([1, 2, 3, 4]);
   });
 
-  it("rolls back a failing migration and never records its version", async () => {
+  it("rolls back a failing migration, closes the failed handle and records nothing for it", async () => {
     writeMigrations({
       "init-0000.sql": MIGRATION_0000,
       "init-0001.sql": "INSERT INTO applied_log (version) VALUES (1);",
@@ -139,6 +139,18 @@ describe("SqlDbUtilsInit migrations", () => {
 
     await expect(initDb()).rejects.toThrow("missing_table");
 
+    // A failed init publishes no handle: the new handle is closed and cleared.
+    expect(() => SqlDbUtilsModule.SqlDbUtilsGetDatabase()).toThrow(
+      "SQLite database not initialized; call SqlDbUtilsInit first",
+    );
+    expect(() =>
+      SqlDbUtilsModule.SqlDbUtilsQuerySQL(undefined, "SELECT 1"),
+    ).toThrow("SQLite database not initialized; call SqlDbUtilsInit first");
+
+    // Once the broken migration is fixed, a later init succeeds and the
+    // rolled-back migration left no trace.
+    nodeFs.rmSync(path.join(sqlDir, "init-0002.sql"));
+    await initDb();
     expect(appliedVersions()).toEqual([1]);
     const tables = SqlDbUtilsModule.SqlDbUtilsQuerySQL(
       undefined,
@@ -160,6 +172,260 @@ describe("SqlDbUtilsInit migrations", () => {
 
     await expect(initDb()).rejects.toThrow("init-0000.sql");
     expect(allSpansEnded()).toBe(true);
+  });
+});
+
+describe("SqlDbUtilsInit fail-safe cleanup", () => {
+  const NOT_INITIALIZED =
+    "SQLite database not initialized; call SqlDbUtilsInit first";
+
+  it.each([
+    [
+      { DATABASE_SQLITE_JOURNAL_MODE: "sideways" },
+      "Invalid DATABASE_SQLITE_JOURNAL_MODE: sideways",
+    ],
+    [
+      { DATABASE_SQLITE_BUSY_TIMEOUT_MS: -1 },
+      "Invalid DATABASE_SQLITE_BUSY_TIMEOUT_MS: -1",
+    ],
+  ] as const)(
+    "rejects with the original error, closes both handles and clears state on a bad pragma %p",
+    async (overrides, message) => {
+      writeMigrations(migrationSet(1));
+      await initDb();
+      const first = SqlDbUtilsModule.SqlDbUtilsGetDatabase();
+      SqlDbUtilsModule.SqlDbUtilsQuerySQL(
+        undefined,
+        "SELECT COUNT(*) as count FROM applied_log",
+      );
+      const closeSpy = jest.spyOn(Object.getPrototypeOf(first), "close");
+
+      await expect(initDb(overrides)).rejects.toThrow(message);
+
+      expect(first.open).toBe(false);
+      expect(closeSpy).toHaveBeenCalledTimes(2);
+      closeSpy.mockRestore();
+      expect(() => SqlDbUtilsModule.SqlDbUtilsGetDatabase()).toThrow(
+        NOT_INITIALIZED,
+      );
+      expect(() =>
+        SqlDbUtilsModule.SqlDbUtilsQuerySQL(
+          undefined,
+          "SELECT COUNT(*) as count FROM applied_log",
+        ),
+      ).toThrow(NOT_INITIALIZED);
+
+      // A later valid init succeeds on a fresh handle and statement cache.
+      await initDb();
+      const second = SqlDbUtilsModule.SqlDbUtilsGetDatabase();
+      const prepareSpy = jest.spyOn(second, "prepare");
+      const rows = SqlDbUtilsModule.SqlDbUtilsQuerySQL(
+        undefined,
+        "SELECT COUNT(*) as count FROM applied_log",
+      );
+      expect(rows[0].count).toBe(1);
+      expect(prepareSpy).toHaveBeenCalledTimes(1);
+      prepareSpy.mockRestore();
+      expect(allSpansEnded()).toBe(true);
+    },
+  );
+
+  it("closes the new handle and clears state on a failing migration, then succeeds after fixing the file", async () => {
+    const brokenSqlDir = path.join(baseDir, "broken-sql");
+    nodeFs.mkdirSync(brokenSqlDir, { recursive: true });
+    nodeFs.writeFileSync(
+      path.join(brokenSqlDir, "init-0000.sql"),
+      MIGRATION_0000,
+    );
+    nodeFs.writeFileSync(
+      path.join(brokenSqlDir, "init-0001.sql"),
+      "INSERT INTO applied_log (version) VALUES (1);",
+    );
+    nodeFs.writeFileSync(
+      path.join(brokenSqlDir, "init-0002.sql"),
+      "CREATE TABLE rolled_back (id INTEGER);\nINSERT INTO missing_table VALUES (1);",
+    );
+
+    await expect(
+      SqlDbUtilsModule.SqlDbUtilsInit(
+        undefined as never,
+        { DATA_DIR: dataDir, DB_TELEMETRY_MODE: "all" },
+        brokenSqlDir,
+      ),
+    ).rejects.toThrow("missing_table");
+
+    expect(() => SqlDbUtilsModule.SqlDbUtilsGetDatabase()).toThrow(
+      NOT_INITIALIZED,
+    );
+    expect(() =>
+      SqlDbUtilsModule.SqlDbUtilsQuerySQL(undefined, "SELECT 1"),
+    ).toThrow(NOT_INITIALIZED);
+
+    nodeFs.rmSync(path.join(brokenSqlDir, "init-0002.sql"));
+    await SqlDbUtilsModule.SqlDbUtilsInit(
+      undefined as never,
+      { DATA_DIR: dataDir, DB_TELEMETRY_MODE: "all" },
+      brokenSqlDir,
+    );
+    expect(appliedVersions()).toEqual([1]);
+    const tables = SqlDbUtilsModule.SqlDbUtilsQuerySQL(
+      undefined,
+      "SELECT name FROM sqlite_master WHERE type='table' ORDER BY name",
+    ).map((row) => row.name);
+    expect(tables).not.toContain("rolled_back");
+    expect(allSpansEnded()).toBe(true);
+  });
+
+  it("runs failed-init migrations under the resolved policy without publishing it", async () => {
+    const brokenSqlDir = path.join(baseDir, "broken-sql-policy");
+    nodeFs.mkdirSync(brokenSqlDir, { recursive: true });
+    nodeFs.writeFileSync(
+      path.join(brokenSqlDir, "init-0000.sql"),
+      MIGRATION_0000,
+    );
+    nodeFs.writeFileSync(
+      path.join(brokenSqlDir, "init-0001.sql"),
+      "INSERT INTO missing_table VALUES (1);",
+    );
+
+    await expect(
+      SqlDbUtilsModule.SqlDbUtilsInit(
+        undefined as never,
+        { DATA_DIR: dataDir, DB_TELEMETRY_MODE: "off" },
+        brokenSqlDir,
+      ),
+    ).rejects.toThrow("missing_table");
+
+    // Only the eager init span exists; no migration span in off mode.
+    expect(mockSpans.map((span) => span.name)).toEqual(["SqlDbUtilsInit"]);
+    expect(allSpansEnded()).toBe(true);
+  });
+
+  it("emits no migration spans in off mode on a successful init", async () => {
+    writeMigrations(migrationSet(2));
+    await initDb({ DB_TELEMETRY_MODE: "off" });
+
+    expect(mockSpans.map((span) => span.name)).toEqual(["SqlDbUtilsInit"]);
+    expect(allSpansEnded()).toBe(true);
+  });
+});
+
+describe("SqlDbUtils SQL error logging", () => {
+  beforeEach(async () => {
+    writeMigrations(migrationSet(1));
+    await initDb();
+    mockModuleLogger.error.mockClear();
+  });
+
+  it("logs failed ExecSQL once with the uniform prefix, statement and error", () => {
+    expect(() =>
+      SqlDbUtilsModule.SqlDbUtilsExecSQL(
+        undefined,
+        "INSERT INTO missing_table VALUES (1)",
+      ),
+    ).toThrow("missing_table");
+
+    expect(mockModuleLogger.error).toHaveBeenCalledTimes(1);
+    const [message, error] = mockModuleLogger.error.mock.calls[0];
+    expect(message).toBe("SQL ERROR: INSERT INTO missing_table VALUES (1)");
+    expect(error).toBeInstanceOf(Error);
+    expect((error as Error).message).toContain("missing_table");
+  });
+
+  it("logs failed QuerySQL once with the uniform prefix, statement and error", () => {
+    expect(() =>
+      SqlDbUtilsModule.SqlDbUtilsQuerySQL(
+        undefined,
+        "SELECT * FROM missing_table",
+      ),
+    ).toThrow("missing_table");
+
+    expect(mockModuleLogger.error).toHaveBeenCalledTimes(1);
+    const [message, error] = mockModuleLogger.error.mock.calls[0];
+    expect(message).toBe("SQL ERROR: SELECT * FROM missing_table");
+    expect(error).toBeInstanceOf(Error);
+  });
+
+  it("logs failed ExecSQLFile once, using the filename when the file cannot be read", () => {
+    expect(() =>
+      SqlDbUtilsModule.SqlDbUtilsExecSQLFile(undefined, "/missing/file.sql"),
+    ).toThrow();
+
+    expect(mockModuleLogger.error).toHaveBeenCalledTimes(1);
+    expect(mockModuleLogger.error.mock.calls[0][0]).toBe(
+      "SQL ERROR: /missing/file.sql",
+    );
+  });
+
+  it("logs failed ExecSQLFile once with the SQL text when the statement fails", () => {
+    const filename = path.join(sqlDir, "broken.sql");
+    nodeFs.writeFileSync(filename, "INSERT INTO missing_table VALUES (1);");
+
+    expect(() =>
+      SqlDbUtilsModule.SqlDbUtilsExecSQLFile(undefined, filename),
+    ).toThrow("missing_table");
+
+    expect(mockModuleLogger.error).toHaveBeenCalledTimes(1);
+    expect(mockModuleLogger.error.mock.calls[0][0]).toBe(
+      "SQL ERROR: INSERT INTO missing_table VALUES (1);",
+    );
+  });
+
+  it("still logs SQL failures once in off mode", async () => {
+    await initDb({ DB_TELEMETRY_MODE: "off" });
+    mockModuleLogger.error.mockClear();
+
+    expect(() =>
+      SqlDbUtilsModule.SqlDbUtilsQuerySQL(
+        undefined,
+        "SELECT * FROM missing_table",
+      ),
+    ).toThrow("missing_table");
+
+    expect(mockModuleLogger.error).toHaveBeenCalledTimes(1);
+    expect(mockModuleLogger.error.mock.calls[0][0]).toBe(
+      "SQL ERROR: SELECT * FROM missing_table",
+    );
+  });
+
+  it("truncates oversized statements to 4096 chars in the log message", () => {
+    const oversizedSql = `SELECT * FROM missing_table WHERE id IN (${"1,".repeat(3000)}1)`;
+
+    expect(() =>
+      SqlDbUtilsModule.SqlDbUtilsQuerySQL(undefined, oversizedSql),
+    ).toThrow("missing_table");
+
+    const message = String(mockModuleLogger.error.mock.calls[0][0]);
+    expect(message).toBe(`SQL ERROR: ${oversizedSql.slice(0, 4096)}`);
+    expect(message.length).toBe("SQL ERROR: ".length + 4096);
+  });
+
+  it("logs a failing migration statement once", async () => {
+    const brokenSqlDir = path.join(baseDir, "broken-sql-log");
+    const logDataDir = path.join(baseDir, "broken-sql-log-data");
+    nodeFs.mkdirSync(brokenSqlDir, { recursive: true });
+    nodeFs.writeFileSync(
+      path.join(brokenSqlDir, "init-0000.sql"),
+      MIGRATION_0000,
+    );
+    nodeFs.writeFileSync(
+      path.join(brokenSqlDir, "init-0001.sql"),
+      "INSERT INTO missing_table VALUES (1);",
+    );
+    mockModuleLogger.error.mockClear();
+
+    await expect(
+      SqlDbUtilsModule.SqlDbUtilsInit(
+        undefined as never,
+        { DATA_DIR: logDataDir, DB_TELEMETRY_MODE: "all" },
+        brokenSqlDir,
+      ),
+    ).rejects.toThrow("missing_table");
+
+    expect(mockModuleLogger.error).toHaveBeenCalledTimes(1);
+    expect(mockModuleLogger.error.mock.calls[0][0]).toBe(
+      "SQL ERROR: INSERT INTO missing_table VALUES (1);",
+    );
   });
 });
 

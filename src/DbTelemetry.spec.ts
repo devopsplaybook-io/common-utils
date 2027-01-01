@@ -469,3 +469,197 @@ function allSpansEnded(): boolean {
     mockSpans.every((span) => span.end.mock.calls.length === 1)
   );
 }
+
+describe("fail-safe telemetry helpers", () => {
+  const throwingStartSpanTracer = {
+    startSpan: jest.fn(() => {
+      throw new Error("tracer down");
+    }),
+  } as unknown as StandardTracer;
+
+  function throwingSpanTracer(): { tracer: StandardTracer; spans: any[] } {
+    const spans: any[] = [];
+    const tracer = {
+      startSpan: jest.fn(
+        (name: string, parentContext?: unknown, options?: unknown) => {
+          const span = {
+            name,
+            parentContext,
+            options,
+            end: jest.fn(() => {
+              throw new Error("end failed");
+            }),
+            setAttributes: jest.fn(() => {
+              throw new Error("attributes failed");
+            }),
+            addEvent: jest.fn(() => {
+              throw new Error("addEvent failed");
+            }),
+            setStatus: jest.fn(() => {
+              throw new Error("setStatus failed");
+            }),
+          };
+          spans.push(span);
+          return span;
+        },
+      ),
+    } as unknown as StandardTracer;
+    return { tracer, spans };
+  }
+
+  it("returns the result when tracer.startSpan throws in all mode", () => {
+    const result = runWithDbTelemetrySpan(
+      throwingStartSpanTracer,
+      POLICY_ALL,
+      "Op",
+      undefined,
+      (rec) => {
+        rec.setAttributes({ a: 1 });
+        rec.addEvent("event");
+        rec.setStatus({ code: SpanStatusCode.OK });
+        return "ok";
+      },
+    );
+    expect(result).toBe("ok");
+  });
+
+  it("rethrows the original error when tracer.startSpan throws", () => {
+    const error = new Error("business boom");
+    let caught: unknown;
+    try {
+      runWithDbTelemetrySpan(
+        throwingStartSpanTracer,
+        POLICY_ALL,
+        "Op",
+        undefined,
+        () => {
+          throw error;
+        },
+      );
+    } catch (caughtError) {
+      caught = caughtError;
+    }
+    expect(caught).toBe(error);
+  });
+
+  it("preserves the result when span methods throw in all mode", () => {
+    const { tracer, spans } = throwingSpanTracer();
+    const result = runWithDbTelemetrySpan(
+      tracer,
+      POLICY_ALL,
+      "Op",
+      undefined,
+      (rec) => {
+        rec.setAttributes({ a: 1 });
+        rec.addEvent("event");
+        rec.setStatus({ code: SpanStatusCode.ERROR, message: "x" });
+        return 42;
+      },
+    );
+    expect(result).toBe(42);
+    expect(spans).toHaveLength(1);
+    expect(spans[0].end).toHaveBeenCalledTimes(1);
+  });
+
+  it("preserves the original error when span methods throw in all mode", () => {
+    const { tracer } = throwingSpanTracer();
+    const error = new Error("business boom");
+    let caught: unknown;
+    try {
+      runWithDbTelemetrySpan(tracer, POLICY_ALL, "Op", undefined, (rec) => {
+        rec.setAttributes({ a: 1 });
+        throw error;
+      });
+    } catch (caughtError) {
+      caught = caughtError;
+    }
+    expect(caught).toBe(error);
+  });
+
+  it("preserves slow results and original errors on the deferred parented path", () => {
+    const { tracer, spans } = throwingSpanTracer();
+    const ok = runWithDbTelemetrySpan(
+      tracer,
+      POLICY_PARENTED,
+      "Op",
+      undefined,
+      (rec) => {
+        rec.setAttributes({ a: 1 });
+        advanceMs(60);
+        return "done";
+      },
+    );
+    expect(ok).toBe("done");
+    expect(spans).toHaveLength(1);
+
+    const error = new Error("boom");
+    let caught: unknown;
+    try {
+      runWithDbTelemetrySpan(
+        throwingStartSpanTracer,
+        POLICY_PARENTED,
+        "Op",
+        undefined,
+        () => {
+          advanceMs(60);
+          throw error;
+        },
+      );
+    } catch (caughtError) {
+      caught = caughtError;
+    }
+    expect(caught).toBe(error);
+  });
+
+  it("keeps async results and original errors with a throwing tracer", async () => {
+    const { tracer } = throwingSpanTracer();
+    await expect(
+      runWithDbTelemetrySpanAsync(
+        tracer,
+        POLICY_ALL,
+        "OpAsync",
+        { name: "request" } as unknown as Span,
+        async (rec) => {
+          rec.setAttributes({ a: 1 });
+          return "ok";
+        },
+      ),
+    ).resolves.toBe("ok");
+
+    const error = new Error("async boom");
+    await expect(
+      runWithDbTelemetrySpanAsync(
+        throwingStartSpanTracer,
+        POLICY_PARENTED,
+        "OpAsync",
+        undefined,
+        async (rec) => {
+          rec.setAttributes({ a: 1 });
+          await Promise.resolve();
+          throw error;
+        },
+      ),
+    ).rejects.toBe(error);
+
+    await expect(
+      runWithDbTelemetrySpanAsync(
+        throwingSpanTracer().tracer,
+        POLICY_PARENTED,
+        "OpAsync",
+        undefined,
+        async (rec) => {
+          rec.setAttributes({ a: 1 });
+          advanceMs(60);
+          return "slow-ok";
+        },
+      ),
+    ).resolves.toBe("slow-ok");
+  });
+
+  it("returns undefined from startParentedSpan when tracer.startSpan throws", () => {
+    const parent = { name: "request" } as unknown as Span;
+    expect(
+      startParentedSpan(throwingStartSpanTracer, "AuthGetLiveUser", parent),
+    ).toBeUndefined();
+  });
+});

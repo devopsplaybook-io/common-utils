@@ -4,6 +4,51 @@ All notable changes to `@devopsplaybook.io/common-utils` are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
 and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.27.0] - 2027-01-01
+
+### Fixed
+
+- **Fail-safe SQLite init (`SqlDbUtilsInit`)**: a failed init (invalid
+  `DATABASE_SQLITE_JOURNAL_MODE` / `DATABASE_SQLITE_BUSY_TIMEOUT_MS`,
+  missing/broken migration, untouchable `DATA_DIR`) now closes the new handle,
+  clears the handle and compiled-statement cache, keeps the previous telemetry
+  policy and rethrows the original error instead of keeping a failed or
+  half-migrated handle. `SqlDbUtilsGetDatabase()` and the SQL helpers throw
+  `SQLite database not initialized; call SqlDbUtilsInit first` until a valid
+  init succeeds.
+- **Per-instance DB telemetry policy for `PostgresSchemaDbUtils`**: each
+  instance stores the policy resolved by its own `initSchema`, so two schema
+  instances configured with different `DB_TELEMETRY_MODE` /
+  `DB_TELEMETRY_SLOW_THRESHOLD_MS` no longer overwrite each other. The
+  functional `PostgresDbUtils*` API keeps its module-level policy; both are
+  assigned only after a successful init.
+- **Fail-safe telemetry helpers**: a throwing tracer, span or `isInteresting` /
+  `attributes` callback no longer changes the result or error of
+  `runWithDbTelemetrySpan`, `runWithDbTelemetrySpanAsync`,
+  `runWithDeferredSpan`, `runWithDeferredSpanAsync` or `startParentedSpan`
+  (telemetry is best-effort and errors are swallowed).
+- **Uniform SQL error logging across backends**: SQLite, Postgres (functional
+  and `PostgresSchemaDbUtils`) and `DbUtilsNoTelemetry` now log every failed
+  statement once through `logSqlError` with the same
+  `SQL ERROR: <statement truncated to 4096 chars>` prefix, including migration
+  statements and transaction steps, even with `DB_TELEMETRY_MODE=off`. Span
+  statuses are unchanged.
+- **`DbUtilsNoTelemetryBatchInsert` input validation**: rejects non-positive or
+  non-integer `numCols` and ragged rows (wrong length or non-array, naming the
+  row index and expected/received lengths) before issuing any SQL. Valid
+  batches are unchanged.
+
+### Changed
+
+- SQL error log wording is unified to the `SQL ERROR: <statement truncated to
+  4096 chars>` prefix, replacing `SQL WRITE ERROR`, `SQL BATCH INSERT ERROR`,
+  `[schema] SQL EXEC/QUERY ERROR` and `Transaction rolled back` (a transaction
+  callback failure logs `SQL ERROR: TRANSACTION`, `BEGIN`/`COMMIT` failures log
+  their statement). Log-based alerts and tests relying on the old wording
+  should be updated.
+
+No new OpenTelemetry metrics were added.
+
 ## [2.26.0] - 2027-01-01
 
 ### Fixed

@@ -264,7 +264,7 @@ describe("DbUtilsNoTelemetryExecSQL (sqlite)", () => {
     expect(run).toHaveBeenCalledTimes(2);
   });
 
-  it("logs SQL WRITE ERROR, not SQL INSERT ERROR, for failed sqlite writes", () => {
+  it("logs SQL ERROR for failed sqlite writes", () => {
     const run = jest.fn(() => {
       throw new Error("readonly database");
     });
@@ -278,10 +278,10 @@ describe("DbUtilsNoTelemetryExecSQL (sqlite)", () => {
     ).toThrow("readonly database");
 
     expect(mockModuleLogger.error).toHaveBeenCalledTimes(2);
-    for (const call of mockModuleLogger.error.mock.calls) {
-      expect(String(call[0])).toMatch(/^SQL WRITE ERROR:/);
-      expect(String(call[0])).not.toMatch(/^SQL INSERT ERROR:/);
-    }
+    expect(mockModuleLogger.error.mock.calls.map((call) => call[0])).toEqual([
+      "SQL ERROR: UPDATE ro_table SET a = ?",
+      "SQL ERROR: DELETE FROM ro_table WHERE id = ?",
+    ]);
   });
 });
 
@@ -337,7 +337,7 @@ describe("DbUtilsNoTelemetryExecSQL (postgres)", () => {
     ).rejects.toThrow("deadlock detected");
   });
 
-  it("logs SQL WRITE ERROR, not SQL INSERT ERROR, for failed postgres writes", async () => {
+  it("logs SQL ERROR for failed postgres writes", async () => {
     mockQuery.mockRejectedValue(new Error("connection lost"));
 
     await expect(
@@ -346,8 +346,7 @@ describe("DbUtilsNoTelemetryExecSQL (postgres)", () => {
 
     expect(mockModuleLogger.error).toHaveBeenCalledTimes(1);
     const message = String(mockModuleLogger.error.mock.calls[0][0]);
-    expect(message).toMatch(/^SQL WRITE ERROR:/);
-    expect(message).not.toMatch(/^SQL INSERT ERROR:/);
+    expect(message).toBe("SQL ERROR: DELETE FROM pg_write_fail WHERE id = ?");
   });
 
   it("uses the shared converter for repeated and distinct statements", async () => {
@@ -402,6 +401,200 @@ describe("DbUtilsNoTelemetryBatchInsert tableCols validation", () => {
     ).toThrow("Invalid tableCols fragment");
     expect(mockPrepare).not.toHaveBeenCalled();
     expect(mockQuery).not.toHaveBeenCalled();
+  });
+});
+
+
+describe("DbUtilsNoTelemetryBatchInsert input validation", () => {
+  beforeEach(() => {
+    currentDbType = "sqlite";
+    mockPrepare.mockReturnValue({
+      run: jest.fn().mockReturnValue({ changes: 1 }),
+      all: jest.fn().mockReturnValue([]),
+    } as any);
+  });
+
+  afterEach(() => {
+    delete (mockDbHandle as any).transaction;
+  });
+
+  it.each([0, -1, 1.5, NaN, undefined as never])(
+    "rejects invalid numCols (%p) before issuing SQL",
+    (numCols) => {
+      expect(() =>
+        DbUtilsNoTelemetryBatchInsert("INTO t (c)", numCols, [["a"]]),
+      ).toThrow("Invalid numCols");
+      expect(mockPrepare).not.toHaveBeenCalled();
+      expect(mockQuery).not.toHaveBeenCalled();
+    },
+  );
+
+  it("rejects ragged rows naming expected/received lengths and row index", () => {
+    expect(() =>
+      DbUtilsNoTelemetryBatchInsert("INTO t (c1,c2)", 2, [
+        ["a", "b"],
+        ["c"],
+      ]),
+    ).toThrow("Invalid batch row at index 1: expected 2 values, received 1");
+    expect(() =>
+      DbUtilsNoTelemetryBatchInsert("INTO t (c1,c2)", 2, [["a", "b", "c"]]),
+    ).toThrow("Invalid batch row at index 0: expected 2 values, received 3");
+    expect(() =>
+      DbUtilsNoTelemetryBatchInsert("INTO t (c1,c2)", 2, [
+        "not-an-array" as never,
+      ]),
+    ).toThrow(
+      "Invalid batch row at index 0: expected 2 values, received string",
+    );
+    expect(mockPrepare).not.toHaveBeenCalled();
+    expect(mockQuery).not.toHaveBeenCalled();
+  });
+
+  it("validates every row before issuing chunked SQL", () => {
+    const transaction = jest.fn((fn: () => number) => () => fn());
+    (mockDbHandle as any).transaction = transaction;
+    const rows = Array.from({ length: 7000 }, (_, rowIndex) =>
+      rowIndex === 6999
+        ? ["short"]
+        : Array.from({ length: 9 }, (_, colIndex) => `${rowIndex}-${colIndex}`),
+    );
+
+    expect(() =>
+      DbUtilsNoTelemetryBatchInsert(
+        "INTO chunk_invalid (c1,c2,c3,c4,c5,c6,c7,c8,c9)",
+        9,
+        rows,
+      ),
+    ).toThrow(
+      "Invalid batch row at index 6999: expected 9 values, received 1",
+    );
+    expect(transaction).not.toHaveBeenCalled();
+    expect(mockPrepare).not.toHaveBeenCalled();
+  });
+
+  it("keeps valid batches working after a rejected input", () => {
+    expect(() =>
+      DbUtilsNoTelemetryBatchInsert("INTO t (c)", 0, [["a"]]),
+    ).toThrow("Invalid numCols");
+    expect(
+      DbUtilsNoTelemetryBatchInsert("INTO t (c)", 1, [["a"]]),
+    ).toBe(1);
+  });
+});
+
+describe("DbUtilsNoTelemetry SQL error logging", () => {
+  afterEach(() => {
+    delete (mockDbHandle as any).connect;
+  });
+
+  it("logs failed sqlite queries once with SQL ERROR: <sql>", () => {
+    currentDbType = "sqlite";
+    mockPrepare.mockReturnValue({
+      run: jest.fn(),
+      all: jest.fn(() => {
+        throw new Error("no such table");
+      }),
+    } as any);
+
+    expect(() =>
+      DbUtilsNoTelemetryQuerySQL("SELECT * FROM missing_table"),
+    ).toThrow("no such table");
+
+    expect(mockModuleLogger.error).toHaveBeenCalledTimes(1);
+    const [message, error] = mockModuleLogger.error.mock.calls[0];
+    expect(message).toBe("SQL ERROR: SELECT * FROM missing_table");
+    expect(error).toBeInstanceOf(Error);
+  });
+
+  it("logs failed postgres queries once with SQL ERROR: <sql>", async () => {
+    currentDbType = "postgres";
+    mockQuery.mockRejectedValue(new Error("connection lost"));
+
+    await expect(
+      DbUtilsNoTelemetryQuerySQL("SELECT * FROM t WHERE id = ?", [1]),
+    ).rejects.toThrow("connection lost");
+
+    expect(mockModuleLogger.error).toHaveBeenCalledTimes(1);
+    expect(mockModuleLogger.error.mock.calls[0][0]).toBe(
+      "SQL ERROR: SELECT * FROM t WHERE id = ?",
+    );
+  });
+
+  it("truncates oversized SQL statements to 4096 chars in the log", async () => {
+    currentDbType = "postgres";
+    mockQuery.mockRejectedValue(new Error("connection lost"));
+    const sql = `SELECT '${"x".repeat(5000)}'`;
+
+    await expect(DbUtilsNoTelemetryQuerySQL(sql)).rejects.toThrow(
+      "connection lost",
+    );
+
+    const message = String(mockModuleLogger.error.mock.calls[0][0]);
+    expect(message).toBe(`SQL ERROR: ${sql.slice(0, 4096)}`);
+    expect(message.length).toBe("SQL ERROR: ".length + 4096);
+  });
+
+  it("logs a failing postgres chunked transaction once with the INSERT statement", async () => {
+    currentDbType = "postgres";
+    const clientQuery = jest.fn(async (sql: string) => {
+      if (sql === "BEGIN") return { rowCount: null, rows: [] };
+      throw new Error("deadlock detected");
+    });
+    const release = jest.fn();
+    (mockDbHandle as any).connect = jest
+      .fn()
+      .mockResolvedValue({ query: clientQuery, release });
+    const rows = Array.from({ length: 8000 }, (_, rowIndex) =>
+      Array.from({ length: 9 }, (_, colIndex) => `${rowIndex}-${colIndex}`),
+    );
+
+    await expect(
+      DbUtilsNoTelemetryBatchInsert(
+        "INTO pg_log_test (c1,c2,c3,c4,c5,c6,c7,c8,c9)",
+        9,
+        rows,
+      ),
+    ).rejects.toThrow("deadlock detected");
+
+    expect(release).toHaveBeenCalledTimes(1);
+    expect(mockModuleLogger.error).toHaveBeenCalledTimes(1);
+    const message = String(mockModuleLogger.error.mock.calls[0][0]);
+    expect(message).toMatch(
+      /^SQL ERROR: INSERT INTO pg_log_test \(c1,c2,c3,c4,c5,c6,c7,c8,c9\) VALUES \(\$1,/,
+    );
+  });
+
+  it("logs a failing sqlite chunked batch once through the exec path", () => {
+    currentDbType = "sqlite";
+    const run = jest
+      .fn()
+      .mockReturnValueOnce({ changes: 3640 })
+      .mockImplementationOnce(() => {
+        throw new Error("disk full");
+      });
+    mockPrepare.mockImplementation(() => ({ run, all: jest.fn() }) as any);
+    const transaction = jest.fn((fn: () => number) => () => fn());
+    (mockDbHandle as any).transaction = transaction;
+    try {
+      const rows = Array.from({ length: 7000 }, (_, rowIndex) =>
+        Array.from({ length: 9 }, (_, colIndex) => `${rowIndex}-${colIndex}`),
+      );
+      expect(() =>
+        DbUtilsNoTelemetryBatchInsert(
+          "INTO sqlite_log_test (c1,c2,c3,c4,c5,c6,c7,c8,c9)",
+          9,
+          rows,
+        ),
+      ).toThrow("disk full");
+
+      expect(transaction).toHaveBeenCalledTimes(1);
+      expect(mockModuleLogger.error).toHaveBeenCalledTimes(1);
+      expect(String(mockModuleLogger.error.mock.calls[0][0])).toMatch(
+        /^SQL ERROR: INSERT INTO sqlite_log_test \(/,
+      );
+    } finally {
+      delete (mockDbHandle as any).transaction;
+    }
   });
 });
 

@@ -316,3 +316,170 @@ describe("runWithDeferredSpanAsync", () => {
     expect(recorded.message).toBe("plain string");
   });
 });
+
+describe("runWithDeferredSpan fail-safe telemetry", () => {
+  const throwingTracer = {
+    startSpan: jest.fn(() => {
+      throw new Error("tracer down");
+    }),
+  } as unknown as StandardTracer;
+
+  function throwingSpanTracer(): StandardTracer {
+    return {
+      startSpan: jest.fn(
+        (name: string, parentContext?: unknown, options?: unknown) => ({
+          name,
+          parentContext,
+          options,
+          end: jest.fn(() => {
+            throw new Error("end failed");
+          }),
+          setAttributes: jest.fn(() => {
+            throw new Error("attributes failed");
+          }),
+          setStatus: jest.fn(() => {
+            throw new Error("setStatus failed");
+          }),
+          recordException: jest.fn(() => {
+            throw new Error("record failed");
+          }),
+        }),
+      ),
+    } as unknown as StandardTracer;
+  }
+
+  it("returns the result when isInteresting throws", () => {
+    const result = runWithDeferredSpan(
+      mockTracer,
+      "Sweep",
+      () => ({ processed: 0 }),
+      {
+        isInteresting: () => {
+          throw new Error("isInteresting failed");
+        },
+      },
+    );
+    expect(result).toEqual({ processed: 0 });
+    expect(mockSpans).toHaveLength(0);
+  });
+
+  it("still emits a slow span when isInteresting throws", () => {
+    const result = runWithDeferredSpan(
+      mockTracer,
+      "Sweep",
+      () => {
+        advanceMs(150);
+        return 0;
+      },
+      {
+        isInteresting: () => {
+          throw new Error("isInteresting failed");
+        },
+      },
+    );
+    expect(result).toBe(0);
+    expect(mockSpans).toHaveLength(1);
+  });
+
+  it("returns the result when the attributes callback throws", () => {
+    const result = runWithDeferredSpan(mockTracer, "Sweep", () => "done", {
+      isInteresting: () => true,
+      attributes: () => {
+        throw new Error("attributes failed");
+      },
+    });
+    expect(result).toBe("done");
+    expect(mockSpans).toHaveLength(1);
+    expect(mockSpans[0].end).toHaveBeenCalledTimes(1);
+  });
+
+  it("returns the result when tracer.startSpan throws on interesting/slow paths", () => {
+    const interesting = runWithDeferredSpan(
+      throwingTracer,
+      "Sweep",
+      () => "done",
+      { isInteresting: () => true },
+    );
+    expect(interesting).toBe("done");
+
+    const slow = runWithDeferredSpan(throwingTracer, "Sweep", () => {
+      advanceMs(150);
+      return 1;
+    });
+    expect(slow).toBe(1);
+  });
+
+  it("preserves the original error when tracer.startSpan throws on the failure path", () => {
+    const error = new Error("business boom");
+    let caught: unknown;
+    try {
+      runWithDeferredSpan(throwingTracer, "Sweep", () => {
+        throw error;
+      });
+    } catch (caughtError) {
+      caught = caughtError;
+    }
+    expect(caught).toBe(error);
+  });
+
+  it("returns the result when span methods throw on the interesting path", () => {
+    const result = runWithDeferredSpan(throwingSpanTracer(), "Sweep", () => "done", {
+      isInteresting: () => true,
+      attributes: () => ({ a: 1 }),
+    });
+    expect(result).toBe("done");
+  });
+
+  it("does not mask the original error when the span throws on the failure path", () => {
+    const error = new Error("business boom");
+    let caught: unknown;
+    try {
+      runWithDeferredSpan(
+        throwingSpanTracer(),
+        "Sweep",
+        () => {
+          throw error;
+        },
+        { attributes: { a: 1 } },
+      );
+    } catch (caughtError) {
+      caught = caughtError;
+    }
+    expect(caught).toBe(error);
+  });
+
+  it("preserves async results and original errors with throwing callbacks and tracers", async () => {
+    const ok = await runWithDeferredSpanAsync(
+      throwingSpanTracer(),
+      "Poll",
+      async () => "ok",
+      {
+        isInteresting: () => {
+          throw new Error("isInteresting failed");
+        },
+      },
+    );
+    expect(ok).toBe("ok");
+
+    await expect(
+      runWithDeferredSpanAsync(
+        throwingTracer,
+        "Poll",
+        async () => ({ n: 1 }),
+        { isInteresting: () => true },
+      ),
+    ).resolves.toEqual({ n: 1 });
+
+    const error = new Error("poll boom");
+    await expect(
+      runWithDeferredSpanAsync(
+        throwingSpanTracer(),
+        "Poll",
+        async () => {
+          throw error;
+        },
+        { attributes: () => ({ a: 1 }) },
+      ),
+    ).rejects.toBe(error);
+  });
+});

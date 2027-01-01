@@ -1392,3 +1392,381 @@ describe("PostgresDbUtils DB telemetry policy", () => {
     });
   });
 });
+
+describe("PostgresSchemaDbUtils per-instance telemetry policy", () => {
+  beforeEach(() => {
+    mockReaddir.mockResolvedValue([]);
+  });
+
+  it.each([
+    ["off then all", ["off", "all"]],
+    ["all then off", ["all", "off"]],
+  ] as const)(
+    "keeps each instance's policy across initialisations (%s)",
+    async (_label, order) => {
+      setupFakeMetadataTable([99]);
+      const dbs: Record<string, PostgresSchemaDbUtils> = {
+        off: new PostgresSchemaDbUtils("s_off"),
+        all: new PostgresSchemaDbUtils("s_all"),
+      };
+      const runtimePools: Record<string, any> = {};
+      for (const mode of order) {
+        await dbs[mode].initSchema(
+          undefined as never,
+          makeConfig({ DB_TELEMETRY_MODE: mode }),
+          "/sql",
+        );
+        await dbs[mode].initRuntimePool(makeConfig({ DB_TELEMETRY_MODE: mode }));
+        runtimePools[mode] = mockCreatedPools[mockCreatedPools.length - 1];
+      }
+      runtimePools.off.query.mockResolvedValue({ rows: [], rowCount: 1 });
+      runtimePools.all.query.mockResolvedValue({ rows: [], rowCount: 1 });
+      mockSpans.length = 0;
+
+      const parent = { name: "request" };
+      await dbs.off.execSQL(parent as never, "UPDATE t SET x = $1", [1]);
+      await dbs.off.querySQL(parent as never, "SELECT 1");
+      expect(mockSpans).toHaveLength(0);
+
+      await dbs.all.execSQL(undefined, "UPDATE t SET x = $1", [1]);
+      await dbs.all.querySQL(undefined, "SELECT 1");
+      expect(mockSpans.map((span) => span.name)).toEqual([
+        "PostgresSchemaDbUtilsExecSQL",
+        "PostgresSchemaDbUtilsQuerySQL",
+      ]);
+      expect(allSpansEnded()).toBe(true);
+      await dbs.off.closeAll();
+      await dbs.all.closeAll();
+    },
+  );
+
+  it("keeps each instance's parented slow threshold", async () => {
+    setupFakeMetadataTable([99]);
+    const fast = new PostgresSchemaDbUtils("s_fast");
+    const slow = new PostgresSchemaDbUtils("s_slow");
+    await fast.initSchema(
+      undefined as never,
+      makeConfig({
+        DB_TELEMETRY_MODE: "parented",
+        DB_TELEMETRY_SLOW_THRESHOLD_MS: 0,
+      }),
+      "/sql",
+    );
+    await slow.initSchema(
+      undefined as never,
+      makeConfig({
+        DB_TELEMETRY_MODE: "parented",
+        DB_TELEMETRY_SLOW_THRESHOLD_MS: 10000,
+      }),
+      "/sql",
+    );
+    await fast.initRuntimePool(makeConfig());
+    await slow.initRuntimePool(makeConfig());
+    const fastPool = mockCreatedPools[2];
+    const slowPool = mockCreatedPools[3];
+    fastPool.query.mockResolvedValue({ rows: [], rowCount: 1 });
+    slowPool.query.mockResolvedValue({ rows: [], rowCount: 1 });
+    mockSpans.length = 0;
+
+    await fast.querySQL(undefined, "SELECT 1");
+    await slow.querySQL(undefined, "SELECT 1");
+
+    expect(mockSpans.map((span) => span.name)).toEqual([
+      "PostgresSchemaDbUtilsQuerySQL",
+    ]);
+    expect(mockSpans[0].options?.startTime).toBeInstanceOf(Date);
+    expect(allSpansEnded()).toBe(true);
+    await fast.closeAll();
+    await slow.closeAll();
+  });
+
+  it("keeps the instance's previous policy when a re-init fails", async () => {
+    setupFakeMetadataTable([99]);
+    const db = new PostgresSchemaDbUtils("s_keep");
+    await db.initSchema(
+      undefined as never,
+      makeConfig({ DB_TELEMETRY_MODE: "off" }),
+      "/sql",
+    );
+    await db.initRuntimePool(makeConfig());
+    const runtimePool = mockCreatedPools[1];
+
+    mockConnect.mockRejectedValue(new Error("ECONNREFUSED"));
+    await expect(
+      db.initSchema(
+        undefined as never,
+        makeConfig({ DB_TELEMETRY_MODE: "all" }),
+        "/sql",
+      ),
+    ).rejects.toThrow("ECONNREFUSED");
+    mockSpans.length = 0;
+
+    runtimePool.query.mockResolvedValue({ rows: [], rowCount: 1 });
+    await db.querySQL({ name: "request" } as never, "SELECT 1");
+    expect(mockSpans).toHaveLength(0);
+    await db.closeAll();
+  });
+});
+
+describe("Postgres SQL error logging", () => {
+  async function initFunctional(): Promise<void> {
+    setupFakeMetadataTable([99]);
+    await PostgresDbUtilsInit(undefined as never, makeConfig(), "/sql");
+    mockSpans.length = 0;
+    mockModuleLogger.error.mockClear();
+  }
+
+  it("logs failed functional ExecSQL, QuerySQL and ExecSQLFile once with SQL ERROR: <sql>", async () => {
+    await initFunctional();
+    functionalPool().query.mockRejectedValue(new Error("deadlock detected"));
+
+    await expect(
+      PostgresDbUtilsExecSQL(undefined, "UPDATE t SET c = $1", ["x"]),
+    ).rejects.toThrow("deadlock detected");
+    expect(mockModuleLogger.error).toHaveBeenCalledTimes(1);
+    let [message, error, span] = mockModuleLogger.error.mock.calls[0];
+    expect(message).toBe("SQL ERROR: UPDATE t SET c = $1");
+    expect(error.message).toBe("deadlock detected");
+    expect(span.name).toBe("PostgresDbUtilsExecSQL");
+    expect(span).toBe(
+      mockSpans.find((candidate) => candidate.name === "PostgresDbUtilsExecSQL"),
+    );
+
+    mockModuleLogger.error.mockClear();
+    await expect(
+      PostgresDbUtilsQuerySQL(undefined, "SELECT * FROM t"),
+    ).rejects.toThrow("deadlock detected");
+    expect(mockModuleLogger.error).toHaveBeenCalledTimes(1);
+    [message] = mockModuleLogger.error.mock.calls[0];
+    expect(message).toBe("SQL ERROR: SELECT * FROM t");
+
+    mockModuleLogger.error.mockClear();
+    mockReadFile.mockRejectedValueOnce(new Error("ENOENT"));
+    await expect(
+      PostgresDbUtilsExecSQLFile(undefined, "/sql/missing.sql"),
+    ).rejects.toThrow("ENOENT");
+    expect(mockModuleLogger.error).toHaveBeenCalledTimes(1);
+    expect(mockModuleLogger.error.mock.calls[0][0]).toBe(
+      "SQL ERROR: /sql/missing.sql",
+    );
+
+    mockModuleLogger.error.mockClear();
+    await expect(
+      PostgresDbUtilsExecSQLFile(undefined, "/sql/bad.sql"),
+    ).rejects.toThrow("deadlock detected");
+    expect(mockModuleLogger.error).toHaveBeenCalledTimes(1);
+    expect(mockModuleLogger.error.mock.calls[0][0]).toBe(
+      "SQL ERROR: SQL:/sql/bad.sql",
+    );
+  });
+
+  it("logs failed functional transaction steps once", async () => {
+    await initFunctional();
+    mockClientQuery.mockImplementation(async (sql: string) => {
+      if (String(sql) === "FAIL") {
+        throw new Error("constraint violation");
+      }
+      if (String(sql) === "COMMIT") {
+        throw new Error("commit failed");
+      }
+      return { rows: [], rowCount: 0 };
+    });
+
+    await expect(
+      PostgresDbUtilsTransaction(undefined, async (client) => {
+        await client.query("FAIL", []);
+      }),
+    ).rejects.toThrow("constraint violation");
+    expect(mockModuleLogger.error).toHaveBeenCalledTimes(1);
+    expect(mockModuleLogger.error.mock.calls[0][0]).toBe(
+      "SQL ERROR: TRANSACTION",
+    );
+
+    mockModuleLogger.error.mockClear();
+    await expect(
+      PostgresDbUtilsTransaction(undefined, async () => undefined),
+    ).rejects.toThrow("commit failed");
+    expect(mockModuleLogger.error).toHaveBeenCalledTimes(1);
+    expect(mockModuleLogger.error.mock.calls[0][0]).toBe("SQL ERROR: COMMIT");
+
+    mockModuleLogger.error.mockClear();
+    functionalPool().query.mockRejectedValue(new Error("begin failed"));
+    await expect(PostgresDbUtilsTransactionStart(undefined)).rejects.toThrow(
+      "begin failed",
+    );
+    expect(mockModuleLogger.error).toHaveBeenCalledTimes(1);
+    expect(mockModuleLogger.error.mock.calls[0][0]).toBe("SQL ERROR: BEGIN");
+
+    mockModuleLogger.error.mockClear();
+    await expect(PostgresDbUtilsTransactionCommit(undefined)).rejects.toThrow(
+      "begin failed",
+    );
+    expect(mockModuleLogger.error).toHaveBeenCalledTimes(1);
+    expect(mockModuleLogger.error.mock.calls[0][0]).toBe("SQL ERROR: COMMIT");
+  });
+
+  it("truncates oversized statements to 4096 chars in SQL error logs", async () => {
+    await initFunctional();
+    functionalPool().query.mockRejectedValue(new Error("boom"));
+    const bigSql = `SELECT '${"x".repeat(5000)}'`;
+
+    await expect(PostgresDbUtilsQuerySQL(undefined, bigSql)).rejects.toThrow(
+      "boom",
+    );
+
+    const message = String(mockModuleLogger.error.mock.calls[0][0]);
+    expect(message).toBe(`SQL ERROR: ${bigSql.slice(0, 4096)}`);
+    expect(message.length).toBe("SQL ERROR: ".length + 4096);
+  });
+
+  it("still logs functional failures in off mode", async () => {
+    setupFakeMetadataTable([99]);
+    await PostgresDbUtilsInit(
+      undefined as never,
+      makeConfig({ DB_TELEMETRY_MODE: "off" }),
+      "/sql",
+    );
+    mockSpans.length = 0;
+    mockModuleLogger.error.mockClear();
+    functionalPool().query.mockRejectedValue(new Error("connection lost"));
+
+    await expect(
+      PostgresDbUtilsQuerySQL(undefined, "SELECT 1"),
+    ).rejects.toThrow("connection lost");
+
+    expect(mockSpans).toHaveLength(0);
+    expect(mockModuleLogger.error).toHaveBeenCalledTimes(1);
+    expect(mockModuleLogger.error.mock.calls[0][0]).toBe(
+      "SQL ERROR: SELECT 1",
+    );
+  });
+
+  it("logs a failing functional migration once", async () => {
+    mockReaddir.mockResolvedValue(["init-0000.sql", "init-0001.sql"]);
+    mockReadFile.mockImplementation(async (filename: string) =>
+      Buffer.from(
+        filename.endsWith("init-0001.sql") ? "SQL:BROKEN" : `SQL:${filename}`,
+      ),
+    );
+    mockClientQuery.mockImplementation(async (sql: string) => {
+      if (String(sql) === "SQL:BROKEN") {
+        throw new Error("syntax error at or near BROKEN");
+      }
+      return { rows: [{ version: 0 }], rowCount: 1 };
+    });
+
+    await expect(
+      PostgresDbUtilsInit(undefined as never, makeConfig(), "/sql"),
+    ).rejects.toThrow("syntax error at or near BROKEN");
+
+    expect(mockModuleLogger.error).toHaveBeenCalledTimes(1);
+    expect(mockModuleLogger.error.mock.calls[0][0]).toBe(
+      "SQL ERROR: SQL:BROKEN",
+    );
+  });
+
+  it("logs schema failures once with the uniform prefix", async () => {
+    mockReaddir.mockResolvedValue([]);
+    setupFakeMetadataTable([99]);
+    const db = new PostgresSchemaDbUtils("myschema");
+    await db.initSchema(undefined as never, makeConfig(), "/sql");
+    await db.initRuntimePool(makeConfig());
+    const runtimePool = mockCreatedPools[mockCreatedPools.length - 1];
+    runtimePool.query.mockRejectedValue(new Error("relation does not exist"));
+    mockModuleLogger.error.mockClear();
+
+    await expect(
+      db.execSQL(undefined, "UPDATE missing_table SET x = 1"),
+    ).rejects.toThrow("relation does not exist");
+    expect(mockModuleLogger.error).toHaveBeenCalledTimes(1);
+    expect(mockModuleLogger.error.mock.calls[0][0]).toBe(
+      "SQL ERROR: UPDATE missing_table SET x = 1",
+    );
+
+    mockModuleLogger.error.mockClear();
+    await expect(
+      db.querySQL(undefined, "SELECT * FROM missing_table"),
+    ).rejects.toThrow("relation does not exist");
+    expect(mockModuleLogger.error).toHaveBeenCalledTimes(1);
+    expect(mockModuleLogger.error.mock.calls[0][0]).toBe(
+      "SQL ERROR: SELECT * FROM missing_table",
+    );
+
+    mockModuleLogger.error.mockClear();
+    mockReadFile.mockRejectedValueOnce(new Error("ENOENT"));
+    await expect(
+      db.execSQLFile(undefined, "/sql/missing.sql"),
+    ).rejects.toThrow("ENOENT");
+    expect(mockModuleLogger.error).toHaveBeenCalledTimes(1);
+    expect(mockModuleLogger.error.mock.calls[0][0]).toBe(
+      "SQL ERROR: /sql/missing.sql",
+    );
+
+    mockModuleLogger.error.mockClear();
+    mockClientQuery.mockResolvedValue({ rows: [], rowCount: 0 });
+    await expect(
+      db.transaction(undefined, async () => {
+        throw new Error("constraint violation");
+      }),
+    ).rejects.toThrow("constraint violation");
+    expect(mockModuleLogger.error).toHaveBeenCalledTimes(1);
+    expect(mockModuleLogger.error.mock.calls[0][0]).toBe(
+      "SQL ERROR: TRANSACTION",
+    );
+
+    mockModuleLogger.error.mockClear();
+    mockClientQuery.mockImplementation(async (sql: string) => {
+      if (String(sql) === "COMMIT") {
+        throw new Error("commit failed");
+      }
+      return { rows: [], rowCount: 0 };
+    });
+    await expect(
+      db.transaction(undefined, async () => undefined),
+    ).rejects.toThrow("commit failed");
+    expect(mockModuleLogger.error).toHaveBeenCalledTimes(1);
+    expect(mockModuleLogger.error.mock.calls[0][0]).toBe(
+      "SQL ERROR: COMMIT",
+    );
+    await db.closeAll();
+  });
+
+  it("does not log the ignored schema-init version probe failure", async () => {
+    mockReaddir.mockResolvedValue(["init-0000.sql"]);
+    mockClientQuery.mockImplementation(async (sql: string) => {
+      if (String(sql).includes("MAX(CAST(value AS INTEGER))")) {
+        throw new Error('relation "metadata" does not exist');
+      }
+      return { rows: [], rowCount: 0 };
+    });
+    const db = new PostgresSchemaDbUtils("myschema");
+
+    await db.initSchema(undefined as never, makeConfig(), "/sql");
+
+    expect(mockModuleLogger.error).not.toHaveBeenCalled();
+    await db.closeAll();
+  });
+
+  it("does not log Pool not initialized usage errors", async () => {
+    mockReaddir.mockResolvedValue([]);
+    const db = new PostgresSchemaDbUtils("myschema");
+    await db.initSchema(undefined as never, makeConfig(), "/sql");
+    mockModuleLogger.error.mockClear();
+
+    await expect(db.execSQL(undefined, "SELECT 1")).rejects.toThrow(
+      "Pool not initialized",
+    );
+    await expect(db.querySQL(undefined, "SELECT 1")).rejects.toThrow(
+      "Pool not initialized",
+    );
+    await expect(
+      db.execSQLFile(undefined, "/sql/x.sql"),
+    ).rejects.toThrow("Pool not initialized");
+    await expect(
+      db.transaction(undefined, async () => undefined),
+    ).rejects.toThrow("Pool not initialized");
+
+    expect(mockModuleLogger.error).not.toHaveBeenCalled();
+    await db.closeAll();
+  });
+});

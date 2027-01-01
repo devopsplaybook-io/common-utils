@@ -4,6 +4,7 @@ import {
   DbUtilsGetType,
   convertToPostgresPlaceholdersCached,
 } from "./DbUtils";
+import { logSqlError } from "./DbSqlLogging";
 
 let logger: ModuleLogger | undefined;
 
@@ -56,10 +57,6 @@ function prepareCached(db: object, sql: string): any {
 /** Maximum number of bound parameters per statement on each backend. */
 const PARAMS_PER_STATEMENT = { postgres: 65535, sqlite: 32766 };
 
-function logError(message: string, error: Error): void {
-  logger?.error(message, error);
-}
-
 /**
  * Injects the OTel logger instance used by no-telemetry DB operations.
  * Must be called once at startup.
@@ -110,6 +107,17 @@ export function DbUtilsNoTelemetryBatchInsert(
 ): number | Promise<number> {
   if (rows.length === 0) return 0;
   assertValidTableCols(tableCols);
+  if (!Number.isInteger(numCols) || numCols <= 0) {
+    throw new Error(`Invalid numCols: ${numCols} (expected a positive integer)`);
+  }
+  for (let index = 0; index < rows.length; index++) {
+    const row: unknown = rows[index];
+    if (!Array.isArray(row) || row.length !== numCols) {
+      throw new Error(
+        `Invalid batch row at index ${index}: expected ${numCols} values, received ${Array.isArray(row) ? row.length : typeof row}`,
+      );
+    }
+  }
   const dbType = DbUtilsGetType();
   const maxRowsPerChunk = Math.max(
     1,
@@ -207,11 +215,14 @@ async function execChunksInTransaction(
   }
   const client = await db.connect();
   let committed = false;
+  let sql = convertToPostgresPlaceholdersCached(
+    buildBatchInsertSQL(tableCols, numCols, chunks[0].length),
+  );
   try {
     await client.query("BEGIN", []);
     let total = 0;
     for (const chunk of chunks) {
-      const sql = convertToPostgresPlaceholdersCached(
+      sql = convertToPostgresPlaceholdersCached(
         buildBatchInsertSQL(tableCols, numCols, chunk.length),
       );
       const result = await client.query(sql, chunk.flat());
@@ -226,7 +237,7 @@ async function execChunksInTransaction(
         // Connection failure: nothing to roll back.
       });
     }
-    logError(`SQL BATCH INSERT ERROR: ${tableCols}`, error as Error);
+    logSqlError(logger, sql, error);
     throw error;
   } finally {
     client.release();
@@ -250,7 +261,7 @@ export function DbUtilsNoTelemetryExecSQL(
       .query(pgSql, params)
       .then((result) => result.rowCount || 0)
       .catch((error: Error) => {
-        logError(`SQL WRITE ERROR: ${sql.substring(0, 200)}`, error);
+        logSqlError(logger, sql, error);
         throw error;
       });
   }
@@ -261,7 +272,7 @@ export function DbUtilsNoTelemetryExecSQL(
     const result = stmt.run(params);
     return result.changes;
   } catch (error) {
-    logError(`SQL WRITE ERROR: ${sql.substring(0, 200)}`, error as Error);
+    logSqlError(logger, sql, error);
     throw error;
   }
 }
@@ -287,7 +298,7 @@ export function DbUtilsNoTelemetryQuerySQL(
       .query(pgSql, params)
       .then((result) => result.rows)
       .catch((error: Error) => {
-        logError(`SQL ERROR: ${sql}`, error);
+        logSqlError(logger, sql, error);
         throw error;
       });
   }
@@ -296,7 +307,7 @@ export function DbUtilsNoTelemetryQuerySQL(
     const stmt = prepareCached(DbUtilsGetDatabase(), sql);
     return stmt.all(params);
   } catch (error) {
-    logError(`SQL ERROR: ${sql}`, error as Error);
+    logSqlError(logger, sql, error);
     throw error;
   }
 }
