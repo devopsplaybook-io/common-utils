@@ -1517,6 +1517,51 @@ describe("UsersRoutes: pagination contract", () => {
     });
     expect(tooLarge.statusCode).toBe(400);
   });
+
+  it("treats whitespace-only limit and offset as absent", async () => {
+    const token = await bootstrapAdmin("root", "root-pass");
+    await createUserViaAdmin(token, "bob", "bob-pass");
+    await createUserViaAdmin(token, "alice", "alice-pass");
+
+    const blankLimit = await app.inject({
+      method: "GET",
+      url: "/api/users/?limit=%20",
+      headers: auth(token),
+    });
+    expect(blankLimit.statusCode).toBe(200);
+    expect(blankLimit.json().length).toBe(3);
+
+    const paddedLimit = await app.inject({
+      method: "GET",
+      url: "/api/users/?limit=%202%20",
+      headers: auth(token),
+    });
+    expect(paddedLimit.statusCode).toBe(200);
+    expect(paddedLimit.json().length).toBe(2);
+
+    const blankOffset = await app.inject({
+      method: "GET",
+      url: "/api/users/?limit=2&offset=%20",
+      headers: auth(token),
+    });
+    expect(blankOffset.statusCode).toBe(200);
+    expect(blankOffset.json().length).toBe(2);
+
+    const offsetOnlyBlank = await app.inject({
+      method: "GET",
+      url: "/api/users/?offset=%20",
+      headers: auth(token),
+    });
+    expect(offsetOnlyBlank.statusCode).toBe(200);
+
+    const invalid = await app.inject({
+      method: "GET",
+      url: "/api/users/?limit=%20abc",
+      headers: auth(token),
+    });
+    expect(invalid.statusCode).toBe(400);
+    expect(invalid.json().error).toBe("Invalid: limit");
+  });
 });
 
 describe("UsersRoutes: bootstrap and deletion races", () => {

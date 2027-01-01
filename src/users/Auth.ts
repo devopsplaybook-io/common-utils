@@ -39,7 +39,10 @@ export interface AuthConfig {
   AUTH_RATE_LIMIT_LOGIN_IP_MAX?: number;
   /** Status-endpoint reads allowed per window (defaults to 60; <= 0 disables). */
   AUTH_RATE_LIMIT_STATUS_MAX?: number;
-  /** Session refreshes allowed per window (defaults to 60; <= 0 disables). */
+  /**
+   * Session refreshes and own-password changes allowed per window
+   * (defaults to 60; <= 0 disables both).
+   */
   AUTH_RATE_LIMIT_REFRESH_MAX?: number;
   /** Rate-limit window in seconds (defaults to 60). */
   AUTH_RATE_LIMIT_WINDOW_SECONDS?: number;
@@ -96,6 +99,7 @@ const rejectedCredentials = new Map<string, number>();
 const LAST_USED_UPDATE_INTERVAL_MS = 60 * 60 * 1000;
 const LAST_USED_TRACKED_MAX = 4096;
 const lastUsedWrites = new Map<string, number>();
+const lastUsedInFlight = new Set<string>();
 
 let tracer: StandardTracer;
 let config: AuthConfig;
@@ -136,7 +140,10 @@ export function AuthGetRateLimitLoginMax(): number {
   return config?.AUTH_RATE_LIMIT_LOGIN_MAX ?? DEFAULT_RATE_LIMIT_LOGIN_MAX;
 }
 
-/** Configured session-refresh rate limit (`AUTH_RATE_LIMIT_REFRESH_MAX`). */
+/**
+ * Configured session-refresh and own-password-change rate limit
+ * (`AUTH_RATE_LIMIT_REFRESH_MAX`, per IP).
+ */
 export function AuthGetRateLimitRefreshMax(): number {
   return config?.AUTH_RATE_LIMIT_REFRESH_MAX ?? DEFAULT_RATE_LIMIT_REFRESH_MAX;
 }
@@ -490,10 +497,20 @@ function rememberRejectedCredential(tokenHash: string): void {
 
 function shouldWriteLastUsed(tokenId: string): boolean {
   const lastWrite = lastUsedWrites.get(tokenId);
-  const now = Date.now();
-  if (lastWrite !== undefined && now - lastWrite < LAST_USED_UPDATE_INTERVAL_MS) {
+  if (
+    lastWrite !== undefined &&
+    Date.now() - lastWrite < LAST_USED_UPDATE_INTERVAL_MS
+  ) {
     return false;
   }
+  if (lastUsedInFlight.has(tokenId)) {
+    return false;
+  }
+  lastUsedInFlight.add(tokenId);
+  return true;
+}
+
+function recordLastUsedWrite(tokenId: string, now: number): void {
   if (lastUsedWrites.size >= LAST_USED_TRACKED_MAX) {
     const oldest = lastUsedWrites.keys().next().value;
     if (oldest !== undefined) {
@@ -501,7 +518,6 @@ function shouldWriteLastUsed(tokenId: string): boolean {
     }
   }
   lastUsedWrites.set(tokenId, now);
-  return true;
 }
 
 /**
@@ -547,8 +563,12 @@ async function resolveApiToken(req: any, token: string): Promise<any | null> {
           apiToken.id,
           new Date().toISOString(),
         );
+        recordLastUsedWrite(apiToken.id, Date.now());
       } catch {
-        // Best effort: a failed lastUsedAt write never breaks authentication.
+        // Best effort: a failed lastUsedAt write never breaks authentication,
+        // and the token is not throttled so the next request retries.
+      } finally {
+        lastUsedInFlight.delete(apiToken.id);
       }
     }
     return {

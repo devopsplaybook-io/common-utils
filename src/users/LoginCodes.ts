@@ -169,9 +169,10 @@ export interface LoginCodeCleanupInput {
  */
 export interface LoginCodesStore {
   /**
-   * Cheap probe of the backing table. A successful result and a definitive
-   * "missing table" result are cached per store instance so the routes can
-   * answer `available:false` without crashing at boot.
+   * Cheap probe of the backing table. Only a successful result is cached per
+   * store instance; a definite "missing table" result is re-probed on the next
+   * call so a migration applied to a running process recovers without a
+   * restart. Other probe errors are neither cached nor masked.
    */
   available(context?: Span): Promise<boolean>;
   /**

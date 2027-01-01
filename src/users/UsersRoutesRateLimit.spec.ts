@@ -326,6 +326,61 @@ describe("UsersRoutes rate limiting", () => {
     }
   });
 
+  it("limits own-password changes per IP and answers 429 with Retry-After", async () => {
+    const token = await bootstrapAdmin();
+
+    const wrongOld = await app.inject({
+      method: "PUT",
+      url: "/api/users/password",
+      headers: { authorization: `Bearer ${token}` },
+      payload: { password: "new-pass-1", passwordOld: "wrong-old" },
+    });
+    expect(wrongOld.statusCode).toBe(403);
+
+    const changed = await app.inject({
+      method: "PUT",
+      url: "/api/users/password",
+      headers: { authorization: `Bearer ${token}` },
+      payload: { password: "new-pass-1", passwordOld: "root-pass" },
+    });
+    expect(changed.statusCode).toBe(201);
+
+    const throttled = await app.inject({
+      method: "PUT",
+      url: "/api/users/password",
+      headers: { authorization: `Bearer ${token}` },
+      payload: { password: "new-pass-2", passwordOld: "new-pass-1" },
+    });
+    expect(throttled.statusCode).toBe(429);
+    expect(throttled.json()).toEqual({
+      statusCode: 429,
+      error: "Too Many Requests",
+      code: "RATE_LIMITED",
+      message: expect.stringContaining("Rate limit exceeded"),
+    });
+    expect(throttled.headers["retry-after"]).toBeDefined();
+  });
+
+  it("disables the own-password change limiter when the configured max is 0", async () => {
+    await app.close();
+    await initAuth({ AUTH_RATE_LIMIT_REFRESH_MAX: 0 });
+    app = await createApp();
+    const token = await bootstrapAdmin();
+
+    let currentPassword = "root-pass";
+    for (let attempt = 1; attempt <= 3; attempt += 1) {
+      const nextPassword = `new-pass-${attempt}`;
+      const changed = await app.inject({
+        method: "PUT",
+        url: "/api/users/password",
+        headers: { authorization: `Bearer ${token}` },
+        payload: { password: nextPassword, passwordOld: currentPassword },
+      });
+      expect(changed.statusCode).toBe(201);
+      currentPassword = nextPassword;
+    }
+  });
+
   it("refuses an injected store when the host registered the plugin", async () => {
     const instance = Fastify();
     instance.register(rateLimit, { global: false });

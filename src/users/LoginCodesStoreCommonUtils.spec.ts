@@ -167,9 +167,18 @@ describe("createLoginCodesStoreCommonUtils without the migration", () => {
     closeCurrentDb();
   });
 
-  it("answers available:false and caches the missing table", async () => {
+  it("re-probes a missing table and recovers once it is created", async () => {
     const store = createLoginCodesStoreCommonUtils();
     await expect(store.available()).resolves.toBe(false);
     await expect(store.available()).resolves.toBe(false);
+
+    await DbUtilsExecSQL(
+      undefined,
+      LOGIN_CODES_DDL_SQLITE.split(";")[0],
+      [],
+    );
+
+    await expect(store.available()).resolves.toBe(true);
+    await expect(store.available()).resolves.toBe(true);
   });
 });

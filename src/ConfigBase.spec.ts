@@ -545,3 +545,122 @@ describe("ConfigBase: subclass defaults and runtime-managed fields", () => {
     expect(keyLog).toContain("(from runtime)");
   });
 });
+
+describe("ConfigBase: JSON config value typing", () => {
+  let tmpDir: string;
+  let configPath: string;
+
+  class OptionalConfig extends ConfigBase {
+    public OPTIONAL_SETTING?: number;
+
+    constructor(configFile?: string) {
+      super("test-service", configFile);
+      this.addConfigField({ field: "OPTIONAL_SETTING" });
+    }
+  }
+
+  beforeEach(() => {
+    tmpDir = fse.mkdtempSync(path.join(os.tmpdir(), "config-typed-test-"));
+    configPath = path.join(tmpDir, "config.json");
+  });
+
+  afterEach(() => {
+    fse.removeSync(tmpDir);
+    delete process.env.API_PORT;
+    delete process.env.BCRYPT_ROUNDS;
+    delete process.env.JWT_REVOCATION_ENABLED;
+    delete process.env.LOG_LEVEL;
+    delete process.env.OPENTELEMETRY_COLLECTOR_AWS;
+  });
+
+  it("accepts correctly typed JSON values", async () => {
+    fse.writeJsonSync(configPath, {
+      API_PORT: 7070,
+      BCRYPT_ROUNDS: 12,
+      JWT_REVOCATION_ENABLED: true,
+      LOG_LEVEL: "debug",
+    });
+    const config = new CollectionConfig(configPath);
+    await config.reload();
+    expect(config.API_PORT).toBe(7070);
+    expect(config.BCRYPT_ROUNDS).toBe(12);
+    expect(config.JWT_REVOCATION_ENABLED).toBe(true);
+    expect(config.LOG_LEVEL).toBe("debug");
+  });
+
+  it("accepts typed collection values matching the default shape", async () => {
+    fse.writeJsonSync(configPath, {
+      ARRAY_SETTING: ["b", "c"],
+      OBJECT_SETTING: { nested: { value: 2 }, extra: true },
+    });
+    const config = new CollectionConfig(configPath);
+    await config.reload();
+    expect(config.ARRAY_SETTING).toEqual(["b", "c"]);
+    expect(config.OBJECT_SETTING).toEqual({
+      nested: { value: 2 },
+      extra: true,
+    });
+  });
+
+  it("passes through any JSON value for optional fields without a default", async () => {
+    for (const value of [null, "anything", 42]) {
+      fse.writeJsonSync(configPath, { OPTIONAL_SETTING: value });
+      const config = new OptionalConfig(configPath);
+      await config.reload();
+      expect(config.OPTIONAL_SETTING).toBe(value);
+    }
+  });
+
+  const invalidCases: [string, Record<string, unknown>, string][] = [
+    ["API_PORT boolean", { API_PORT: true }, "Invalid numeric value for API_PORT"],
+    ["API_PORT null", { API_PORT: null }, "Invalid numeric value for API_PORT"],
+    [
+      "boolean number",
+      { OPENTELEMETRY_COLLECTOR_AWS: 1 },
+      "Invalid boolean value for OPENTELEMETRY_COLLECTOR_AWS",
+    ],
+    ["string number", { LOG_LEVEL: 123 }, "Invalid string value for LOG_LEVEL"],
+    [
+      "array object",
+      { ARRAY_SETTING: { a: 1 } },
+      "Invalid object value for ARRAY_SETTING",
+    ],
+    [
+      "object array",
+      { OBJECT_SETTING: ["a"] },
+      "Invalid object value for OBJECT_SETTING",
+    ],
+    [
+      "object null",
+      { OBJECT_SETTING: null },
+      "Invalid object value for OBJECT_SETTING",
+    ],
+    [
+      "object non-json string",
+      { OBJECT_SETTING: "not-json" },
+      "Invalid JSON value for OBJECT_SETTING",
+    ],
+    [
+      "object JSON primitive",
+      { OBJECT_SETTING: "123" },
+      "Invalid object value for OBJECT_SETTING",
+    ],
+  ];
+
+  it.each(invalidCases)(
+    "rejects wrongly typed JSON for %s",
+    async (_label, content, prefix) => {
+      fse.writeJsonSync(configPath, content);
+      const config = new CollectionConfig(configPath);
+      await expect(config.reload()).rejects.toThrow(prefix);
+    },
+  );
+
+  it("rejects a non-finite numeric JSON value", async () => {
+    fse.writeFileSync(configPath, '{"API_PORT": 1e400}');
+    const config = new CollectionConfig(configPath);
+    await expect(config.reload()).rejects.toThrow(
+      "Invalid numeric value for API_PORT",
+    );
+  });
+});

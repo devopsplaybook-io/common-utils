@@ -4,6 +4,47 @@ All notable changes to `@devopsplaybook.io/common-utils` are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
 and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.28.0] - 2027-01-01
+
+### Fixed
+
+- **Rate-limit own-password changes (`PUT /api/users/password`)**: the route
+  now reuses `AUTH_RATE_LIMIT_REFRESH_MAX` (default 60 per window, per IP,
+  separate per-route bucket; `<= 0` disables it) so a stolen session token
+  cannot drive unlimited bcrypt old-password guesses. Exceeding the limit
+  answers 429 with the standard rate-limit body and `Retry-After` header.
+- **API-token `lastUsedAt` throttle after a successful write**: the hourly
+  throttle entry is recorded only after `UsersApiTokensDataSetLastUsed`
+  resolves, with an in-flight guard so concurrent requests share one write. A
+  failed write no longer suppresses updates for the next hour; the next request
+  retries it.
+- **Login-code store negative table probe no longer cached**:
+  `createLoginCodesStoreCommonUtils().available()` caches only a successful
+  probe and re-probes while the table is missing, so applying the migration to
+  a running process (or booting before it) recovers without a restart.
+- **Whitespace parsing of `limit` / `offset`**: `parseNonNegativeInt` trims
+  string input and treats empty/whitespace-only values as absent, and the list
+  route no longer rejects `?limit=%20` or `?offset=%20`; `?limit=%202%20`
+  parses as `2` and `?limit=%20abc` stays a 400 `Invalid: limit`.
+- **`ConfigBase` rejects wrongly typed JSON values at boot**: non-string values
+  from `config.json` are validated against the captured default's type
+  (finite number, boolean, string, or array/object matching the default's
+  shape) with an explicit `Invalid <type> value for <field>` error instead of
+  being assigned as-is. Optional fields whose default is `undefined`/`null`
+  still accept any JSON value.
+
+### Changed
+
+- **Documented login-with-code poll ordering**: `/poll` atomically consumes the
+  approved request before calling `issueSession` (so concurrent polls can never
+  both mint a session); if session minting then fails the request stays
+  consumed and a retry answers `409 ALREADY_USED`. Documentation and code
+  comment only; no behaviour change. Updated `available()` negative-probe
+  documentation and README notes (rate limiting, `lastUsedAt` retry, login-code
+  availability, JSON config typing).
+
+No new OpenTelemetry metrics were added.
+
 ## [2.27.0] - 2027-01-01
 
 ### Fixed

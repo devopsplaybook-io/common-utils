@@ -85,8 +85,12 @@ scheduler and no in-memory state.
   `200 { status: "expired", expiresAt, serverTime }` (even when approved).
 - `approved` → re-read the approver live. If the user is gone, mark `failed`
   and audit `approver_missing` (fail closed, no session). Otherwise atomically
-  consume (`approved → consumed`); a lost race → `409 ALREADY_USED`. Then issue
-  the session and return `200 { status: "approved", token, user, expiresAt, serverTime }`.
+  consume (`approved → consumed`); a lost race → `409 ALREADY_USED`. Consuming
+  before issuing the session guarantees that concurrent polls can never both
+  mint a session; if session minting then fails, the request stays consumed
+  and a retry answers `409 ALREADY_USED`, so the client must start a new login
+  request. On success the route returns
+  `200 { status: "approved", token, user, expiresAt, serverTime }`.
 - `pending` → rotate lazily:
   - when `now >= codeExpiresAt`, generate a new code and compare-and-set the
     rotation (the old hash moves to `previousCodeHash` with
@@ -334,9 +338,10 @@ Implementation requirements:
 - `consume` transitions `approved → consumed` and returns the row (or `null`);
 - `recordAttempt` increments only while `attempts < maxAttempts`;
 - `cleanup` deletes at most `limit` rows older than `olderThan`;
-- `available()` is a cheap probe that may cache a successful result and a
-  definitive missing-table result per store instance, while leaving other probe
-  errors uncached;
+- `available()` is a cheap probe that may cache a successful result per store
+  instance, while leaving a definitive missing-table result and other probe
+  errors uncached (so applying the migration to a running process recovers
+  without a restart);
 - timestamps follow the existing row format (ISO-8601 UTC).
 
 ## Client guidance
