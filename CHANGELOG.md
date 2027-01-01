@@ -4,6 +4,21 @@ All notable changes to `@devopsplaybook.io/common-utils` are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
 and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.26.0] - 2027-01-01
+
+### Fixed
+
+- **Login-with-code password step-up (`LoginCodesRoutes`)**: the default
+  `verifyPassword` now loads the full user row (including
+  `passwordEncrypted`) through `getUserById` (`UsersDataGet`) when the
+  approver object comes from the lean live-user projection, and fails
+  closed with `400 INVALID_CODE` when the row or its stored hash is missing,
+  empty or invalid instead of throwing from `bcrypt` (previously a `500`
+  with `LOGIN_CODE_APPROVE_REQUIRE_PASSWORD=true` through the default
+  `UsersRoutes` wiring, while still burning one attempt). Custom
+  `verifyPassword` hooks keep receiving the same approver object; hook
+  signatures and exported types are unchanged.
+
 ## [2.25.0] - 2026-12-25
 
 ### Added
