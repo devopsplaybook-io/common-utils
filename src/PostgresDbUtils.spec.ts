@@ -984,6 +984,112 @@ describe("PostgresSchemaDbUtils", () => {
   });
 });
 
+describe("PostgresSchemaDbUtils.initSchemaPool", () => {
+  it("creates a schema-scoped pool without running SQL or migrations", async () => {
+    const schemaDb = new PostgresSchemaDbUtils("myschema");
+
+    await schemaDb.initSchemaPool(undefined as never, makeConfig());
+
+    expect(mockCreatedPools).toHaveLength(1);
+    const schemaPool = mockCreatedPools[0];
+    expect(schemaPool.config.options).toBe("-c search_path=myschema");
+    expect(schemaPool.config.max).toBe(5);
+    expect(schemaPool.config.keepAlive).toBe(false);
+    expect(schemaPool.listenerCount("error")).toBeGreaterThanOrEqual(1);
+    expect(mockConnect).not.toHaveBeenCalled();
+    expect(mockClientQuery).not.toHaveBeenCalled();
+    expect(schemaPool.query).not.toHaveBeenCalled();
+    expect(mockReadFile).not.toHaveBeenCalled();
+    expect(mockReaddir).not.toHaveBeenCalled();
+    expect(allSpansEnded()).toBe(true);
+  });
+
+  it("closes and replaces the previous schema pool on re-initialisation", async () => {
+    const schemaDb = new PostgresSchemaDbUtils("myschema");
+    await schemaDb.initSchemaPool(undefined as never, makeConfig());
+    const firstPool = mockCreatedPools[0];
+
+    await schemaDb.initSchemaPool(undefined as never, makeConfig());
+
+    expect(firstPool.end).toHaveBeenCalledTimes(1);
+    expect(mockCreatedPools).toHaveLength(2);
+    expect(mockCreatedPools[1]).not.toBe(firstPool);
+    expect(mockCreatedPools[1].listenerCount("error")).toBeGreaterThanOrEqual(1);
+    expect(allSpansEnded()).toBe(true);
+  });
+
+  it("supports querySQL, execSQL and transaction on the schema pool", async () => {
+    const schemaDb = new PostgresSchemaDbUtils("myschema");
+    await schemaDb.initSchemaPool(undefined as never, makeConfig());
+    const schemaPool = mockCreatedPools[0];
+
+    schemaPool.query.mockResolvedValueOnce({
+      rows: [{ one: 1 }],
+      rowCount: 1,
+    });
+    await expect(
+      schemaDb.querySQL(undefined as never, "SELECT 1", [], true),
+    ).resolves.toEqual([{ one: 1 }]);
+
+    schemaPool.query.mockResolvedValueOnce({ rows: [], rowCount: 3 });
+    await expect(
+      schemaDb.execSQL(undefined as never, "UPDATE t SET x = 1", [], true),
+    ).resolves.toBe(3);
+
+    mockClientQuery.mockResolvedValue({ rows: [], rowCount: 0 });
+    await schemaDb.transaction(undefined as never, async (client) => {
+      await client.query("INSERT INTO t VALUES (1)");
+    }, true);
+    expect(mockClientQuery.mock.calls.map((call) => String(call[0]))).toEqual([
+      "BEGIN",
+      "INSERT INTO t VALUES (1)",
+      "COMMIT",
+    ]);
+    expect(mockClientRelease).toHaveBeenCalledTimes(1);
+
+    // The runtime pool is still uninitialised
+    await expect(
+      schemaDb.querySQL(undefined as never, "SELECT 2"),
+    ).rejects.toThrow("Pool not initialized");
+    await schemaDb.closeAll();
+    expect(schemaPool.end).toHaveBeenCalledTimes(1);
+    expect(allSpansEnded()).toBe(true);
+  });
+
+  it("clears the schema pool when creating the new pool fails", async () => {
+    const schemaDb = new PostgresSchemaDbUtils("myschema");
+    await schemaDb.initSchemaPool(undefined as never, makeConfig());
+    const firstPool = mockCreatedPools[0];
+
+    const pg = require("pg") as { Pool: jest.Mock };
+    const originalImplementation = pg.Pool.getMockImplementation();
+    pg.Pool.mockImplementationOnce(() => {
+      throw new Error("pool creation failed");
+    });
+    try {
+      await expect(
+        schemaDb.initSchemaPool(undefined as never, makeConfig()),
+      ).rejects.toThrow("pool creation failed");
+    } finally {
+      if (originalImplementation) {
+        pg.Pool.mockImplementation(originalImplementation);
+      }
+    }
+
+    expect(firstPool.end).toHaveBeenCalledTimes(1);
+    await expect(
+      schemaDb.querySQL(undefined as never, "SELECT 1", [], true),
+    ).rejects.toThrow("Pool not initialized");
+    expect(allSpansEnded()).toBe(true);
+  });
+
+  it("rejects an invalid schema name at construction time", () => {
+    expect(() => new PostgresSchemaDbUtils("bad schema")).toThrow(
+      "Invalid PostgreSQL schema name",
+    );
+  });
+});
+
 describe("PostgresSchemaDbUtils.initRuntimePool", () => {
   it("assigns the new pool before awaiting the previous pool's closure", async () => {
     mockReaddir.mockResolvedValue([]);
