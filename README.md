@@ -313,6 +313,7 @@ await AuthDb.closeAll();
 | `new PostgresSchemaDbUtils(schemaName)`           | Create instance for a specific schema                                                                                                 |
 | `initOTel(tracer, logger)`                        | Inject OTel instances (shared across all instances)                                                                                   |
 | `initSchema(context, config, sqlDir)`             | Create schema pool and run migrations                                                                                                 |
+| `initSchemaPool(context, config)`                 | Create (or replace) only the schema pool, without creating the schema or running migrations                                         |
 | `initRuntimePool(config)`                         | Create (or replace) the shared runtime pool; returns `Promise<void>` that resolves once the previous pool is closed (`config` change) |
 | `execSQL(context, sql, params?, useSchemaPool?)`  | Execute write, returns `Promise<number>`                                                                                              |
 | `execSQLFile(context, filename, useSchemaPool?)`  | Execute an entire SQL file                                                                                                            |
@@ -396,6 +397,18 @@ DbUtilsNoTelemetryBatchInsert(
 Repeated statements are compiled once per connection: prepared statements are cached per SQL string (bounded cache, cleared on re-init), which removes the per-call `prepare` cost on ingestion hot paths. `DbUtilsNoTelemetryBatchInsert` chunks large row sets automatically so the generated statement stays below the driver parameter limit (65535 parameters for Postgres, 32766 for SQLite) instead of failing with an opaque driver error. A chunked batch is atomic: SQLite runs all chunks in one `better-sqlite3` transaction and Postgres runs them on one pooled client inside `BEGIN`/`COMMIT`, so a failure mid-batch inserts **none** of the rows. `?`-to-`$N` conversion results are cached in the bounded LRU shared with the `DbUtils` facade.
 
 `DbUtilsNoTelemetryBatchInsert`'s `tableCols` argument is interpolated into the generated SQL, so it is a **trusted, static, developer-controlled fragment** (`"INTO table (col1, col2)"`, optionally schema-qualified and with unquoted or double-quoted identifiers): **never** derive it from request data. The function validates that shape (`INTO <table> (<column>, ...)`) and throws on anything else, such as extra statements, comments, a `VALUES` clause or a missing column list. Column values remain parameterised.
+
+---
+
+#### `HanziUtils` and list models -- Chinese text helpers
+
+`simplify(text)` converts traditional Chinese to simplified (`opencc-js`), `traditionalize(text)` converts simplified to traditional, and `pinyinify(text)` returns pinyin with tone marks (`pinyin-pro`).
+
+The shared list models export `List`, `ListType`, `ListVisibilityType` and `ListWord`; ids are generated with `crypto.randomUUID()` (`List` defaults `words` to `[]` and `version` to `0`). All symbols are exported from the root barrel.
+
+```ts
+import { pinyinify, simplify, List, ListType } from "@devopsplaybook.io/common-utils";
+```
 
 ---
 

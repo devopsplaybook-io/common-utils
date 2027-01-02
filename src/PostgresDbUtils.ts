@@ -452,6 +452,50 @@ export class PostgresSchemaDbUtils {
   }
 
   /**
+   * Create (or replace) only the schema-specific pool, without touching the
+   * schema or running migrations. Used by processes that query a schema whose
+   * DDL is managed by another service (e.g. a periodic import job).
+   */
+  async initSchemaPool(
+    context: Span | undefined,
+    config: PostgresDbConfig,
+  ): Promise<void> {
+    const nextPolicy = resolveDbTelemetryPolicy(config);
+    const span = tracer.startSpan(
+      "PostgresSchemaDbUtilsInitSchemaPool",
+      context,
+    );
+    try {
+      if (this.schemaPool) {
+        const previousPool = this.schemaPool;
+        this.schemaPool = null;
+        this.moduleLogger.info("Closing existing schema pool");
+        await previousPool.end().catch(() => {
+          // Ignore errors on close
+        });
+      }
+      try {
+        const schemaPool = new Pool(
+          buildPoolConfig(config, this.schemaName, 5, false),
+        );
+        schemaPool.on("error", (err: Error) => {
+          this.moduleLogger.error("Schema pool connection error", err);
+        });
+        this.schemaPool = schemaPool;
+        this.moduleLogger.info(
+          `Schema pool initialized with search_path: ${this.schemaName}`,
+        );
+      } catch (error) {
+        this.schemaPool = null;
+        throw error;
+      }
+      this.telemetryPolicy = nextPolicy;
+    } finally {
+      span.end();
+    }
+  }
+
+  /**
    * Initialise (or replace) the shared runtime pool.
    * Typically called once with a pool whose `search_path` includes all
    * application schemas.

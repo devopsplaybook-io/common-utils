@@ -4,6 +4,25 @@ All notable changes to `@devopsplaybook.io/common-utils` are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
 and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.30.0] - 2027-01-02
+
+### Added
+
+- **`HanziUtils`**: `simplify` (traditional to simplified), `traditionalize`
+  (simplified to traditional) via `opencc-js` and `pinyinify` (pinyin with tone
+  marks) via `pinyin-pro`, promoted from the ChineseTextReader apps and covered
+  by unit tests. Both packages are new regular dependencies.
+- **Shared list models**: `List`, `ListType`, `ListVisibilityType` and
+  `ListWord` under `src/lists/` (ids via `crypto.randomUUID()`, `List` defaults
+  `words` to `[]` and `version` to `0`), with co-located unit tests.
+- **`PostgresSchemaDbUtils.initSchemaPool(context, config)`**: creates (or
+  replaces) only the schema-specific pool with `search_path=<SCHEMA>`, without
+  creating the schema, taking an advisory lock or running migrations, for
+  processes whose schema DDL is managed by another service. Applies the
+  resolved DB telemetry policy on success, clears the pool if construction
+  fails and uses the `PostgresSchemaDbUtilsInitSchemaPool` span.
+- No new OpenTelemetry metrics were added.
+
 ## [2.29.0] - 2027-01-01
 
 ### Security
